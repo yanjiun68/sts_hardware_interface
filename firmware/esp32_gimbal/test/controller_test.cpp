@@ -11,6 +11,7 @@ namespace {
 using gimbal::Fault;
 using gimbal::State;
 
+// Copy the real board settings and simulate physical travel verification for host tests.
 gimbal::Config verifiedConfig() {
   auto config = board::control;
   config.travelVerified = true;
@@ -21,6 +22,7 @@ constexpr float sampleTime = 0.005f;
 constexpr std::uint32_t sampleTimeUs = 5000;
 constexpr gimbal::ImuSample level{{0, 0, 1}, {0, 0, 0}};
 
+// Step a synthetic clock and feed camera-frame IMU and quantized encoder readings.
 struct Bench {
   gimbal::Config config = verifiedConfig();
   gimbal::Controller controller{config};
@@ -48,6 +50,7 @@ struct Bench {
   }
 };
 
+// Exercise configuration validation, mounting transforms, encoder direction, and clamping.
 void configAndEncoder() {
   const auto config = verifiedConfig();
   const auto& axis = config.axes[0];
@@ -71,6 +74,7 @@ void configAndEncoder() {
   assert(mapped.x == 5 && mapped.y == -3 && mapped.z == 7);
 }
 
+// Check that arming needs calibration and fresh feedback, then verify the initial hold pose.
 void armChecksAndInitialPose() {
   Bench bench;
   assert(bench.controller.prepareArm(bench.now));
@@ -90,6 +94,7 @@ void armChecksAndInitialPose() {
   assert(!bench.controller.updateTargets(bench.now));
 }
 
+// Inject motion near the end of calibration so a single stationary sample cannot complete it.
 void movementRestartsCalibration() {
   Bench bench;
   assert(bench.controller.beginCalibration());
@@ -115,6 +120,7 @@ void tiltCorrections(bool pitch) {
     const float cosine = std::cos(angle);
     bench.step(pitch ? gimbal::ImuSample{{-sine, 0, cosine}, {0.01f, 0.29f, 0}}
                      : gimbal::ImuSample{{0, sine, cosine}, {0.31f, -0.01f, 0}});
+    // Match the firmware's one target update per four IMU samples.
     if (i % 4 == 0) {
       const auto previous = bench.controller.target();
       assert(bench.controller.updateTargets(bench.now));
@@ -132,18 +138,20 @@ void tiltCorrections(bool pitch) {
   assert(std::abs(bench.controller.target()[steady]) < 0.005f);
 }
 
+// Reject an implausible gravity sample, then drive the roll target to its configured upper bound.
 void accelerationAndSaturation() {
   Bench bench;
+  const float nearUpperLimit = bench.config.axes[0].upperRad - 0.02f;
   bench.calibrate();
-  bench.arm(0.18f);
+  bench.arm(nearUpperLimit);
   for (int i = 0; i < 100; ++i) {
-    bench.step({{0.9f, 0, 1}, {0.01f, -0.01f, 0}}, 0.18f);
+    bench.step({{0.9f, 0, 1}, {0.01f, -0.01f, 0}}, nearUpperLimit);
   }
   assert(std::abs(bench.controller.cameraTilt()[1]) < 0.001f);
 
   const float angle = -0.25f;
   for (int i = 1; i <= 400; ++i) {
-    bench.step({{0, std::sin(angle), std::cos(angle)}, {0.01f, -0.01f, 0}}, 0.18f);
+    bench.step({{0, std::sin(angle), std::cos(angle)}, {0.01f, -0.01f, 0}}, nearUpperLimit);
     if (i % 4 == 0) {
       assert(bench.controller.updateTargets(bench.now));
     }
@@ -151,6 +159,7 @@ void accelerationAndSaturation() {
   assert(bench.controller.target()[0] == bench.config.axes[0].upperRad);
 }
 
+// Compare the speed limits for a stalled encoder and an encoder moving toward the target.
 void velocityPidUsesMeasuredMotion() {
   Bench bench;
   bench.calibrate();
@@ -182,6 +191,7 @@ void velocityPidUsesMeasuredMotion() {
   assert(bench.controller.speedLimit()[0] == 0.0f);
 }
 
+// Exercise stale feedback, out-of-travel feedback, and explicit recovery between faults.
 void limitsAndFaults() {
   Bench bench;
   // Exercise the ESP32 micros() counter wrapping while collecting samples.
@@ -225,3 +235,9 @@ int main() {
   velocityPidUsesMeasuredMotion();
   limitsAndFaults();
 }
+
+// The host tests exercise controller behavior using a synthetic clock and feedback.
+// Validate the board configuration and encoder conversions
+// Simulate calibration, arming, and roll and pitch disturbances
+// Check target bounds and the velocity PID response
+// Inject feedback faults and check that target updates stop

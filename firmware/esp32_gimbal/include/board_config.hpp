@@ -16,10 +16,15 @@ constexpr int armButton = 27; // Active-low momentary switch to GND. Set to -1 f
 // Each camera component selects a signed sensor axis (X = 1, Y = 2, Z = 3).
 constexpr std::array<int, 3> imuToCamera{{1, 2, 3}};
 
+// Software travel measured from each joint's configured encoder zero.
+constexpr float travelLimitRad = 60.0f * gimbal::twoPi / 360.0f;
+
+// Each row gives the servo ID, encoder zero and direction, travel bounds, and velocity PID gains.
+// The outer roll axis comes first so its feedback and commands use index 0 throughout the firmware.
 constexpr gimbal::Config control{
     {{
-        {2, 2048, -1, -0.20f, 0.20f, {0.40f, 0.50f, 0.010f}}, // roll_joint, outer servo
-        {1, 2048, -1, -0.20f, 0.20f, {0.40f, 0.50f, 0.010f}}, // pitch_joint, IMU cradle servo
+        {2, 2048, -1, -travelLimitRad, travelLimitRad, {0.40f, 0.50f, 0.010f}}, // roll_joint, outer servo
+        {1, 2048, -1, -travelLimitRad, travelLimitRad, {0.40f, 0.50f, 0.010f}}, // pitch_joint, IMU cradle servo
     }},
     false, // Set true after measuring and entering the assembled gimbal's travel and zero.
     0.35f, // Proportional camera angle correction, rad/rad
@@ -27,6 +32,7 @@ constexpr gimbal::Config control{
     0.25f, // Initial servo speed and target slew cap, rad/s
 };
 
+// The generated limits come from the nominal URDF. Physical travel still needs bench verification.
 constexpr bool withinModel(const gimbal::AxisConfig& axis, gimbal_model::Limits limits) {
   return axis.lowerRad >= limits.lower && axis.upperRad <= limits.upper &&
          control.maxSpeedRadPerSec <= limits.velocity;
@@ -35,6 +41,12 @@ constexpr bool withinModel(const gimbal::AxisConfig& axis, gimbal_model::Limits 
 static_assert(withinModel(control.axes[0], gimbal_model::roll_joint), "Roll travel or speed exceeds the URDF");
 static_assert(withinModel(control.axes[1], gimbal_model::pitch_joint), "Pitch travel or speed exceeds the URDF");
 
+// Raw STS acceleration setting written alongside each position target.
 constexpr std::uint8_t servoAcceleration = 10;
 
 }  // namespace board
+
+// Board configuration supplies wiring, encoder calibration, and control gains.
+// Read the roll and pitch travel limits from the generated model header
+// FOR EACH configured servo
+//   Require its travel and speed to fit within the model limits at compile time

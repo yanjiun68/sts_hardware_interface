@@ -10,6 +10,7 @@ namespace {
 using gimbal::Fault;
 using gimbal::State;
 
+// Schedule IMU reads at 200 Hz, target writes at 50 Hz, and USB telemetry at 10 Hz.
 constexpr std::uint32_t imuPeriodUs = 5000;
 constexpr std::uint32_t servoPollPeriodUs = 10000; // One axis per slot, 50 Hz per axis.
 constexpr std::uint32_t targetPeriodUs = 20000;
@@ -34,6 +35,7 @@ std::uint32_t maxTargetIntervalUs = 0;
 std::uint32_t lastTelemetryUs = 0;
 std::uint32_t calibrationStartedUs = 0;
 
+// Try both servos even if one fails to confirm, then report each result over USB.
 bool disableTorque() {
   std::array<bool, gimbal::axisCount> confirmed{};
   bool allConfirmed = true;
@@ -48,6 +50,7 @@ bool disableTorque() {
   return allConfirmed;
 }
 
+// Stop target updates before attempting to disable torque. Keep the original fault if one exists.
 void stop(Fault fault) {
   if (fault == Fault::None) {
     controller.disarm();
@@ -62,6 +65,7 @@ void stop(Fault fault) {
   }
 }
 
+// Count failed reads without refreshing the last valid sample's timestamp.
 bool sampleServo(std::size_t axis) {
   int positionTicks = 0;
   int speedTicksPerSec = 0;
@@ -73,6 +77,7 @@ bool sampleServo(std::size_t axis) {
   return true;
 }
 
+// Reinitialize the IMU before collecting a fresh stationary reference pose.
 void calibrate() {
   if (!controller.beginCalibration()) {
     Serial.println("# disarm before calibrating");
@@ -100,6 +105,7 @@ void arm() {
     controller.latchFault(Fault::TorqueOffUnconfirmed);
     return;
   }
+  // Take fresh encoder readings with torque off so the initial goals match the current pose.
   for (std::size_t axis = 0; axis < gimbal::axisCount; ++axis) {
     if (!sampleServo(axis)) {
       controller.invalidateServo(axis);
@@ -109,6 +115,7 @@ void arm() {
     Serial.printf("# arm refused: %s\n", reason);
     return;
   }
+  // Check position mode and verify both initial goals before enabling torque on either servo.
   const auto targets = controller.target();
   const int speed = gimbal::speedToEncoder(board::control.maxSpeedRadPerSec);
   for (std::size_t axis = 0; axis < gimbal::axisCount; ++axis) {
@@ -121,6 +128,7 @@ void arm() {
       return;
     }
   }
+  // Check feedback freshness on both sides of the torque-enable sequence.
   auto problem = controller.staleFeedback(micros());
   if (problem != Fault::None) {
     stop(problem);
@@ -161,11 +169,13 @@ void printStatus() {
       velocity[0], velocity[1], speedReference[0], speedReference[1], speedLimit[0], speedLimit[1],
       static_cast<unsigned long>(imuMisses), static_cast<unsigned long>(servoMisses[0]),
       static_cast<unsigned long>(servoMisses[1]), static_cast<unsigned long>(maxTargetIntervalUs));
+  // Skip this CSV row if it will not fit in the USB transmit buffer immediately.
   if (length > 0 && length < static_cast<int>(sizeof(line)) && Serial.availableForWrite() >= length) {
     Serial.write(reinterpret_cast<const std::uint8_t*>(line), length);
   }
 }
 
+// Keep help and telemetry available even when board configuration blocks hardware commands.
 void handleCommand(const char* command) {
   if (std::strcmp(command, "help") == 0) {
     Serial.println("# calibrate | arm | disarm | status | stream on | stream off");
@@ -191,6 +201,7 @@ void handleCommand(const char* command) {
   }
 }
 
+// Bound USB input work per loop and discard overlong commands at the next newline.
 void pollConsole() {
   static char line[32];
   static std::size_t used = 0;
@@ -212,6 +223,8 @@ void pollConsole() {
   }
 }
 
+// Debounce the switch. A press while armed disarms. Releasing after a short press
+// requests arming, and releasing after a hold of at least one second requests calibration.
 void pollButton() {
   if (board::armButton < 0) {
     return;
@@ -256,6 +269,7 @@ void pollImu(std::uint32_t now) {
     ++imuMisses;
     return;
   }
+  // The filter expects the accelerometer and gyro in the same camera coordinate frame.
   sample.accelerationG = gimbal::toCameraFrame(sample.accelerationG, board::imuToCamera);
   sample.gyroRadPerSec = gimbal::toCameraFrame(sample.gyroRadPerSec, board::imuToCamera);
   const bool wasCalibrating = controller.calibrating();
@@ -267,6 +281,7 @@ void pollImu(std::uint32_t now) {
 
 }  // namespace
 
+// Validate board settings before opening hardware buses and attempt to start with torque off.
 void setup() {
   Serial.setTxBufferSize(512);
   Serial.begin(115200);
@@ -308,6 +323,7 @@ void loop() {
       stop(Fault::CalibrationTimeout);
     }
     if (now - lastServoPollUs >= servoPollPeriodUs) {
+      // Alternate reads so each pass waits for at most one servo response in this polling block.
       lastServoPollUs = now;
       sampleServo(nextAxis);
       nextAxis = (nextAxis + 1) % gimbal::axisCount;
@@ -317,6 +333,7 @@ void loop() {
     if (controller.state() == State::Armed && controlTime - lastTargetUs >= targetPeriodUs) {
       maxTargetIntervalUs = std::max(maxTargetIntervalUs, controlTime - lastTargetUs);
       lastTargetUs = controlTime;
+      // Send fresh commands for both axes together after the controller checks feedback.
       if (controller.updateTargets(controlTime)) {
         servos.sendTargets(board::control, controller.target(),
                            controller.speedLimit(), board::servoAcceleration);
@@ -333,3 +350,14 @@ void loop() {
   }
   delay(1);
 }
+
+// The ESP32 application owns hardware, loop timing, and the console.
+// Validate the configuration, initialize hardware, and request torque off
+// WHILE running
+//   IF armed and existing feedback is stale
+//     Latch the fault and request torque off
+//   Poll the button, IMU, and alternating servo feedback
+//   IF armed and a target update is due
+//     Send both targets if feedback is valid
+//     Stop and request torque off if a fault occurs
+//   Service USB commands and publish telemetry when due

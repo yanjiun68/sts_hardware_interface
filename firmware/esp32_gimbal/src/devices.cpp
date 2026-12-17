@@ -2,6 +2,7 @@
 
 namespace {
 
+// MPU6050 register addresses for configuration and the contiguous sample block.
 constexpr std::uint8_t sampleRateDivider = 0x19;
 constexpr std::uint8_t filterConfig = 0x1a;
 constexpr std::uint8_t gyroConfig = 0x1b;
@@ -11,6 +12,7 @@ constexpr std::uint8_t interruptStatus = 0x3a;
 constexpr std::uint8_t powerManagement = 0x6b;
 constexpr std::uint8_t whoAmI = 0x75;
 
+// STS register addresses for position-mode commands, torque, and encoder feedback.
 constexpr std::uint8_t modeRegister = 33;
 constexpr std::uint8_t torqueRegister = 40;
 constexpr std::uint8_t goalAcceleration = 41;
@@ -19,11 +21,13 @@ constexpr std::uint8_t presentPosition = 56;
 constexpr std::size_t positionCommandSize = 7;
 constexpr std::uint32_t servoTimeoutUs = 3000;
 
+// MPU6050 sensor readings are signed, big-endian 16-bit values.
 int signedBigEndian(const std::uint8_t* data) {
   const int value = (static_cast<int>(data[0]) << 8) | data[1];
   return value < 0x8000 ? value : value - 0x10000;
 }
 
+// Pack the seven-byte STS position command starting at the acceleration register.
 void encodePosition(std::uint8_t* data, int ticks, int speed, std::uint8_t acceleration) {
   data[0] = acceleration;
   data[1] = static_cast<std::uint8_t>(ticks);
@@ -46,6 +50,7 @@ bool Mpu6050::writeRegister(std::uint8_t reg, std::uint8_t value) {
 bool Mpu6050::readRegisters(std::uint8_t reg, std::uint8_t* data, std::size_t length) {
   Wire.beginTransmission(address_);
   Wire.write(reg);
+  // Keep the I2C transaction open for the repeated start and require a complete response.
   if (Wire.endTransmission(false) != 0 || Wire.requestFrom(address_, length) != length) {
     return false;
   }
@@ -78,6 +83,7 @@ bool Mpu6050::read(gimbal::ImuSample& sample) {
   if (!readRegisters(interruptStatus, data, sizeof(data)) || (data[0] & 0x01) == 0) {
     return false;
   }
+  // These scale factors match the accelerometer and gyro ranges selected in begin().
   constexpr float accelScale = 1.0f / 8192.0f;
   constexpr float gyroScale = gimbal::twoPi / (360.0f * 65.5f);
   sample.accelerationG = {signedBigEndian(data + 1) * accelScale,
@@ -95,6 +101,7 @@ bool StsBus::readMotion(std::uint8_t id, int& positionTicks, int& speedTicksPerS
     return false;
   }
   positionTicks = data[0] | (static_cast<int>(data[1]) << 8);
+  // STS speed feedback uses the high bit for direction and the other bits for magnitude.
   const int speed = data[2] | (static_cast<int>(data[3]) << 8);
   const int magnitude = speed & 0x7fff;
   speedTicksPerSec = (speed & 0x8000) ? -magnitude : magnitude;
@@ -131,12 +138,14 @@ void StsBus::sendTargets(const gimbal::Config& config, const gimbal::JointAngles
                    gimbal::positionToEncoder(config.axes[axis], angles[axis]),
                    gimbal::speedToEncoder(speedLimits[axis]), acceleration);
   }
+  // Broadcast both goals together. Subsequent position reads provide feedback.
   syncWrite(ids, gimbal::axisCount, goalAcceleration, data, positionCommandSize);
 }
 
 int StsBus::writeSCS(unsigned char* data, int length) { return serial_.write(data, length); }
 int StsBus::writeSCS(unsigned char byte) { return serial_.write(byte); }
 
+// Return the bytes received within the UART deadline so SCS can reject a short reply.
 int StsBus::readSCS(unsigned char* data, int length) {
   const std::uint32_t started = micros();
   int count = 0;
@@ -158,3 +167,11 @@ void StsBus::rFlushSCS() {
 }
 
 void StsBus::wFlushSCS() { serial_.flush(true); }
+
+// The hardware drivers exchange I2C samples and STS register packets.
+// IF the IMU reports a fresh sample
+//   Decode and scale acceleration and angular velocity
+// Read STS position and signed speed when polled
+// FOR EACH position target
+//   Convert joint angle and speed limit to STS units
+// Send both targets in one UART broadcast
