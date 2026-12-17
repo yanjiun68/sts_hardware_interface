@@ -3,15 +3,19 @@
  * @brief Real-time motor health monitoring for STS servo motor chains
  *
  * Monitors motor temperature, voltage, current, and detects internal stalls
- * by analyzing state interface feedback from the hardware interface (via state_interfaces_broadcaster).
+ * by analyzing state interface feedback from ros2_control.
  */
 
 #include <rclcpp/rclcpp.hpp>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_msgs/msg/key_value.hpp>
+#ifndef STS_USE_DYNAMIC_JOINT_STATES
 #include <control_msgs/msg/float64_values.hpp>
 #include <control_msgs/msg/keys.hpp>
+#else
+#include <control_msgs/msg/dynamic_joint_state.hpp>
+#endif
 #include <map>
 #include <string>
 #include <vector>
@@ -23,8 +27,8 @@
  * @class MotorDiagnosticsNode
  * @brief Node for monitoring motor health and detecting failure conditions
  *
- * Subscribes to <state_topic>/names and <state_topic>/values and publishes diagnostic messages
- * when motors exceed temperature, voltage, current, or stall thresholds.
+ * Publishes diagnostic messages when motors exceed temperature, voltage, current, or stall
+ * thresholds. The state_topic parameter selects the broadcaster prefix or the Humble state topic.
  */
 class MotorDiagnosticsNode : public rclcpp::Node {
 public:
@@ -40,7 +44,11 @@ public:
     this->declare_parameter("temp_warn", 60.0);
     this->declare_parameter("temp_error", 75.0);
     this->declare_parameter("current_max", 3.0);
+#ifndef STS_USE_DYNAMIC_JOINT_STATES
     this->declare_parameter("state_topic", "state_interfaces_broadcaster");
+#else
+    this->declare_parameter("state_topic", "dynamic_joint_states");
+#endif
     this->declare_parameter("frame_id", "base_link");
 
     // Get parameters
@@ -54,6 +62,7 @@ public:
     const std::string state_topic = this->get_parameter("state_topic").as_string();
     frame_id_ = this->get_parameter("frame_id").as_string();
 
+#ifndef STS_USE_DYNAMIC_JOINT_STATES
     // names is latched (transient local) and published once; values stream at the controller rate
     names_sub_ = this->create_subscription<control_msgs::msg::Keys>(
         state_topic + "/names", rclcpp::QoS(1).reliable().transient_local(),
@@ -61,6 +70,11 @@ public:
     values_sub_ = this->create_subscription<control_msgs::msg::Float64Values>(
         state_topic + "/values", rclcpp::SensorDataQoS(),
         std::bind(&MotorDiagnosticsNode::values_callback, this, std::placeholders::_1));
+#else
+    states_sub_ = this->create_subscription<control_msgs::msg::DynamicJointState>(
+        state_topic, rclcpp::SensorDataQoS(),
+        std::bind(&MotorDiagnosticsNode::states_callback, this, std::placeholders::_1));
+#endif
 
     // Create publisher. Reliable, not SensorDataQoS - this carries stall/overheat/overcurrent
     // warnings, not a high-rate sensor stream, and a best-effort warning is a warning that can
@@ -83,11 +97,14 @@ private:
   double temp_error_; // Temperature error threshold (°C)
   double current_max_; // Maximum current limit (A)
 
-  rclcpp::Subscription<control_msgs::msg::Keys>::SharedPtr names_sub_; // "<joint>/<interface>" keys
-  rclcpp::Subscription<control_msgs::msg::Float64Values>::SharedPtr values_sub_; // Values, same order as keys
-  std::vector<std::string> keys_; // Latest keys from the broadcaster
+  using JointValues = std::map<std::string, std::unordered_map<std::string, double>>;
   std::string frame_id_;  // Header frame of the diagnostics, prefixed per robot namespace
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_; // Publisher for diagnostic messages
+
+#ifndef STS_USE_DYNAMIC_JOINT_STATES
+  rclcpp::Subscription<control_msgs::msg::Keys>::SharedPtr names_sub_;
+  rclcpp::Subscription<control_msgs::msg::Float64Values>::SharedPtr values_sub_;
+  std::vector<std::string> keys_;
 
   /**
    * @brief Store the key list published by state_interfaces_broadcaster
@@ -106,7 +123,7 @@ private:
 
     // Group "<joint>/<interface>" into per-joint maps, keeping joint order of first appearance
     std::vector<std::string> joint_order;
-    std::map<std::string, std::unordered_map<std::string, double>> joints;
+    JointValues joints;
     for (size_t i = 0; i < keys_.size(); ++i) {
       const auto slash = keys_[i].rfind('/');
       if (slash == std::string::npos) continue;
@@ -115,12 +132,39 @@ private:
       joints[joint][keys_[i].substr(slash + 1)] = msg->values[i];
     }
 
+    publish_diagnostics(joint_order, joints);
+  }
+#else
+  rclcpp::Subscription<control_msgs::msg::DynamicJointState>::SharedPtr states_sub_;
+
+  void states_callback(const control_msgs::msg::DynamicJointState::SharedPtr msg) {
+    if (msg->joint_names.size() != msg->interface_values.size()) return;
+
+    std::vector<std::string> joint_order;
+    JointValues joints;
+    for (size_t i = 0; i < msg->joint_names.size(); ++i) {
+      const auto & state = msg->interface_values[i];
+      if (state.interface_names.size() != state.values.size()) continue;
+
+      const auto & joint = msg->joint_names[i];
+      auto [entry, inserted] = joints.try_emplace(joint);
+      if (inserted) joint_order.push_back(joint);
+      for (size_t k = 0; k < state.values.size(); ++k) {
+        entry->second[state.interface_names[k]] = state.values[k];
+      }
+    }
+
+    if (!joint_order.empty()) publish_diagnostics(joint_order, joints);
+  }
+#endif
+
+  void publish_diagnostics(const std::vector<std::string> & joint_order, const JointValues & joints) {
     auto diagnostics = std::make_shared<diagnostic_msgs::msg::DiagnosticArray>();
     diagnostics->header.stamp = this->now();
     diagnostics->header.frame_id = frame_id_;
 
     for (const auto& joint_name : joint_order) {
-      const auto& values_dict = joints[joint_name];
+      const auto& values_dict = joints.at(joint_name);
       auto status = diagnostic_msgs::msg::DiagnosticStatus();
       // name, not just hardware_id: diagnostic_aggregator's GenericAnalyzer matches
       // (startswith/contains/regex) only against DiagnosticStatus.name, never hardware_id -

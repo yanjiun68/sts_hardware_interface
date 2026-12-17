@@ -275,6 +275,15 @@ TEST(ConversionsTest, RadSToRawSpeed_NoSignInversionContrastWithVelocity) {
   EXPECT_EQ(-vel_raw, spd_raw);   // same magnitude
 }
 
+TEST(ConversionsTest, PositionTrajectoryHonorsExplicitSpeedCapInBothDirections) {
+  const int cap = rad_s_to_raw_speed(1.0, TEST_MAX_VEL_STEPS);
+  EXPECT_EQ(position_command_speed(-0.4, 1.0, true, TEST_MAX_VEL_STEPS),
+    rad_s_to_raw_speed(0.4, TEST_MAX_VEL_STEPS));
+  EXPECT_EQ(position_command_speed(-2.0, 1.0, true, TEST_MAX_VEL_STEPS), cap);
+  EXPECT_EQ(position_command_speed(0.0, 1.0, true, TEST_MAX_VEL_STEPS), cap);
+  EXPECT_EQ(position_command_speed(0.0, 1.0, false, TEST_MAX_VEL_STEPS), 0);
+}
+
 // ---- custom center ----
 
 /** @brief read: center=2048 maps step 2048 → 0 rad */

@@ -22,7 +22,6 @@ import os
 import time
 import unittest
 
-from control_msgs.msg import Float64Values, Keys
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 import launch
 import launch_testing
@@ -32,6 +31,11 @@ import pytest
 import rclpy
 from rclpy.qos import (
     DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy)
+
+if os.environ.get('ROS_DISTRO') == 'humble':
+    from control_msgs.msg import DynamicJointState, InterfaceValue
+else:
+    from control_msgs.msg import Float64Values, Keys
 
 
 @pytest.mark.launch_test
@@ -110,19 +114,23 @@ class TestMotorDiagnosticsIntegration(unittest.TestCase):
 
         sub = self.node.create_subscription(
             DiagnosticArray, '/diagnostics', on_diag, qos_profile_sensor_data)
-        # Publish as state_interfaces_broadcaster would: latched keys + streaming values
-        names_pub = self.node.create_publisher(
-            Keys, '/state_interfaces_broadcaster/names',
-            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        pub = self.node.create_publisher(
-            Float64Values, '/state_interfaces_broadcaster/values', qos_profile_sensor_data)
-
-        keys = Keys()
-        keys.keys = [f'{name}/{k}' for k in values]
-        names_pub.publish(keys)
-        msg = Float64Values()
-        msg.values = [float(v) for v in values.values()]
+        names_pub = None
+        readings = [float(v) for v in values.values()]
+        if os.environ.get('ROS_DISTRO') == 'humble':
+            pub = self.node.create_publisher(
+                DynamicJointState, '/dynamic_joint_states', qos_profile_sensor_data)
+            msg = DynamicJointState(joint_names=[name], interface_values=[
+                InterfaceValue(interface_names=list(values), values=readings)])
+        else:
+            # Publish as state_interfaces_broadcaster would: latched keys and streaming values.
+            names_pub = self.node.create_publisher(
+                Keys, '/state_interfaces_broadcaster/names',
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                           durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            pub = self.node.create_publisher(
+                Float64Values, '/state_interfaces_broadcaster/values', qos_profile_sensor_data)
+            names_pub.publish(Keys(keys=[f'{name}/{k}' for k in values]))
+            msg = Float64Values(values=readings)
 
         deadline = time.time() + timeout_sec
         while time.time() < deadline and not matched:
@@ -130,7 +138,8 @@ class TestMotorDiagnosticsIntegration(unittest.TestCase):
             rclpy.spin_once(self.node, timeout_sec=0.05)
 
         self.node.destroy_publisher(pub)
-        self.node.destroy_publisher(names_pub)
+        if names_pub is not None:
+            self.node.destroy_publisher(names_pub)
         self.node.destroy_subscription(sub)
         return matched
 
@@ -164,6 +173,8 @@ class TestMotorDiagnosticsIntegration(unittest.TestCase):
                     break
         self.node.destroy_subscription(sub)
         self.assertIsNotNone(ok_status, 'Expected an OK diagnostic status within 30 seconds')
+        self.assertTrue({'voltage', 'temperature', 'current', 'is_moving'}.issubset(
+            {value.key for value in ok_status.values}))
 
     def test_diagnostics_warn_temperature(self):
         """Diagnostics status is WARN when temperature exceeds temp_warn but below temp_error."""

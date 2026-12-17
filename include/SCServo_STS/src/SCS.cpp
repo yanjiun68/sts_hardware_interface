@@ -295,7 +295,7 @@ int SCS::Read(u8 ID, u8 MemAddr, u8* nData, u8 nLen)
 	// for(i=0; i<Size; i++){
 	// printf("%x\n", bBuf[i]);
 	//}
-	if (bBuf[0] != 0xff || bBuf[1] != 0xff) {
+	if (bBuf[0] != 0xff || bBuf[1] != 0xff || bBuf[2] != ID || bBuf[3] != nLen + 2) {
 		return 0;
 	}
 	for (i = 2; i < (Size - 1); i++) {

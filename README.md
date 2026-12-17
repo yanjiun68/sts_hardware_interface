@@ -33,6 +33,27 @@ colcon build --packages-select sts_hardware_interface
 
 The [Quick Start guide](docs/quick-start.md) covers the example launch files and hardware setup.
 
+### Two-axis gimbal example
+
+```bash
+source install/setup.bash
+ros2 launch sts_hardware_interface gimbal.launch.py use_mock:=true
+```
+
+The gimbal uses the supplied V4 model in `gimbal_v4_description`. The ROS hardware overlay maps `roll_joint` to the outer motor (ID 2), which rotates the base of the inner motor. It maps `pitch_joint` to the inner motor (ID 1), which moves the camera and IMU cradle. Wait for `arm_controller` to activate, then send both angles in radians from a second terminal with the workspace sourced.
+
+```bash
+ros2 action send_goal /arm_controller/follow_joint_trajectory \
+  control_msgs/action/FollowJointTrajectory \
+  '{trajectory: {joint_names: [roll_joint, pitch_joint], points: [{positions: [0.10, 0.15], time_from_start: {sec: 3}}]}}'
+```
+
+Before setting `use_mock:=false`, verify the physical axes, neutral encoder counts in the [hardware overlay](urdf/gimbal.urdf.xacro), and travel limits in the shared nominal URDF. The driver can write the URDF limits to the motors on startup. `motor_id_1` selects the roll servo and defaults to `2`. `motor_id_2` selects the pitch servo and defaults to `1`.
+
+Run MoveIt against the active ROS gimbal controller with `ros2 launch gimbal_v4_moveit_config motion_planning.launch.py connect_to_controller:=true`. For camera leveling with the ESP32 and its velocity feedback loop, see the [standalone firmware guide](firmware/esp32_gimbal/README.md).
+
+The [Simulink builder](simulink/README.md) models the IMU and servo feedback loops and outputs the roll and pitch positions that compensate for base tilt.
+
 ## URDF Configuration
 
 ```xml
@@ -142,13 +163,15 @@ motor_diagnostics_node:
     temp_warn: 60.0                # °C - temperature warning threshold
     temp_error: 75.0               # °C - temperature error threshold
     current_max: 3.0               # A - maximum acceptable motor current
-    state_topic: state_interfaces_broadcaster  # name of the state_interfaces_broadcaster controller (relative, so it follows the namespace)
+    # state_topic: dynamic_joint_states  # Humble default; newer ROS 2 versions use state_interfaces_broadcaster
     frame_id: base_link            # TF frame named in the diagnostics header; motor_diagnostics.launch.py sets <frame_prefix>base_link from its frame_prefix argument
 ```
 
 **Node Details:**
 - **Node name:** `motor_diagnostics_node`
-- **Subscribed topics:** `state_interfaces_broadcaster/names` (control_msgs/Keys, latched) and `state_interfaces_broadcaster/values` (control_msgs/Float64Values), from the `state_interfaces_broadcaster` controller that the bundled launch files spawn. Works the same on Kilted and Lyrical; the topic prefix is the `state_topic` parameter
+- **Subscribed topics**
+  - On Humble, `dynamic_joint_states` (`control_msgs/msg/DynamicJointState`) from `joint_state_broadcaster`. Set `state_topic` to override the topic name.
+  - On Jazzy and later, `state_interfaces_broadcaster/names` (`control_msgs/msg/Keys`, latched) and `state_interfaces_broadcaster/values` (`control_msgs/msg/Float64Values`). Set `state_topic` to override the topic prefix.
 - **Published topics:** `diagnostics` (diagnostic_msgs/DiagnosticArray)
 - **Parameters:** See config YAML above
 
@@ -164,7 +187,7 @@ This node is recommended for all robots using STS motors to ensure safe operatio
 | `read_cycle_budget_ms` | int | 15 | Time budget for the per-cycle SyncRead replies across all motors: 1-1000 ms. Motors not reached in time keep their last state. |
 | `use_sync_write` | bool | true | Enable SyncWrite for multi-motor setups |
 | `enable_mock_mode` | bool | false | Simulation mode (no hardware) |
-| `proportional_vel_max` | int | 0 | **SyncWrite only.** Velocity value [0–smallest per-joint `max_velocity_steps` among servo-mode joints] assigned to the joint with the largest `\|target_position - current_position\|` delta. All others are scaled proportionally so every joint arrives at its target at the same time. Set to `0` to disable (falls back to per-joint commanded velocity, or raw 0 = hardware max speed if the interface is not declared). Has no effect when `use_sync_write=false`. |
+| `proportional_vel_max` | int | 0 | **SyncWrite only.** Velocity value [0–smallest per-joint `max_velocity_steps` among servo-mode joints] assigned to the joint with the largest `\|target_position - current_position\|` delta. All others scale proportionally. With `0`, the driver uses the per-joint position-mode speed rules below. |
 | `proportional_vel_deadband` | double | 0.01 | **SyncWrite only.** Minimum max-delta (rad) below which all joints revert to their commanded velocity (steady-state hold, avoids noise-driven re-scaling). Has no effect when `use_sync_write=false` or `proportional_vel_max=0`. |
 | `proportional_acc_max` | int | 100 | **SyncWrite only.** Acceleration value [0–254] assigned to the wheel with the largest `\|target_velocity - current_velocity\|` delta. All others are scaled proportionally so every wheel finishes ramping at the same time. Set to `0` to disable (falls back to per-joint commanded acceleration, or 0 if the interface is not declared). Has no effect when `use_sync_write=false`. |
 | `proportional_acc_deadband` | double | 0.05 | **SyncWrite only.** Minimum max-delta (rad/s) below which acceleration 0 is sent to all wheels (steady-state cruise, avoids noise-driven jitter). Has no effect when `use_sync_write=false` or `proportional_acc_max=0`. |
@@ -228,8 +251,7 @@ At startup the interface reads each motor's model number and firmware version af
 - `position` - Target position (radians)
 - `velocity` *(optional)* - Maximum speed for the position move (rad/s). Behaviour depends on `proportional_vel_max` and `use_sync_write`:
   - `use_sync_write=true` and `proportional_vel_max != 0`: proportional velocity always wins; this command interface is ignored.
-  - `use_sync_write=true` and `proportional_vel_max == 0`: per-joint commanded max speed is used (0 = hardware max speed).
-  - `use_sync_write=false`: per-joint commanded max speed is always used directly, `proportional_vel_max` has no effect.
+  - Without proportional SyncWrite, each joint uses its commanded speed. With `max_velocity` set, the driver caps both directions and uses the cap for a zero or omitted speed. A joint without `max_velocity` retains the servo's default behavior for raw speed zero.
 - `acceleration` *(optional)* - Acceleration (0-254, unitless protocol value). When omitted: ACC 100 (`DEFAULT_ACCELERATION`). ACC 0 is not "instant" on STS servos - the servo then ignores the commanded speed and creeps at a fixed slow rate.
 
 **Mode 1 (Velocity):**

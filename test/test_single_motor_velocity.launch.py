@@ -166,6 +166,7 @@ class TestSingleMotorLaunch(unittest.TestCase):
         )
         self.node.destroy_client(client)
 
+    @unittest.skipIf(os.environ.get('ROS_DISTRO') == 'humble', 'No service events in Humble')
     def test_emergency_stop_introspection_topic(self):
         """Verify /emergency_stop/_service_event topic is published after a service call."""
         # Introspection events use a per-service message type (<Service>_Event).

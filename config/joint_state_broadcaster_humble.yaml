@@ -1,0 +1,4 @@
+joint_state_broadcaster:
+  ros__parameters:
+    # Include all STS feedback in /dynamic_joint_states for motor diagnostics.
+    interfaces: [position, velocity, effort, voltage, temperature, current, is_moving]

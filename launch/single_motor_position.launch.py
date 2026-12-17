@@ -112,7 +112,8 @@ def generate_launch_description():
     # Controller configuration
     # Lyrical+ uses ForwardCommandController configs and no longer forwards the
     # controller_manager ROS args to controllers, so spawners get the YAML directly.
-    lyrical_or_newer = os.environ.get('ROS_DISTRO') in ('lyrical', 'rolling')
+    ros_distro = os.environ.get('ROS_DISTRO')
+    lyrical_or_newer = ros_distro in ('lyrical', 'rolling')
     yaml_suffix = '_lyrical' if lyrical_or_newer else ''
     controller_config = PathJoinSubstitution(
         [FindPackageShare('sts_hardware_interface'), 'config',
@@ -128,13 +129,20 @@ def generate_launch_description():
         parameters=[robot_description, controller_config],
     )
 
+    joint_state_params = spawner_params
+    if ros_distro == 'humble':
+        joint_state_params = ['--param-file', PathJoinSubstitution([
+            FindPackageShare('sts_hardware_interface'), 'config',
+            'joint_state_broadcaster_humble.yaml',
+        ])]
+
     # Joint state broadcaster
     joint_state_broadcaster_spawner = Node(
         package='controller_manager',
         executable='spawner',
         arguments=[
             'joint_state_broadcaster', '--controller-manager', '/controller_manager',
-            *spawner_params,
+            *joint_state_params,
         ],
     )
 
@@ -148,22 +156,23 @@ def generate_launch_description():
         ],
     )
 
-    # State interfaces broadcaster (health data for motor_diagnostics_node)
-    state_interfaces_broadcaster_spawner = Node(
-        package='controller_manager',
-        executable='spawner',
-        arguments=[
-            'state_interfaces_broadcaster', '--controller-manager', '/controller_manager',
-            *spawner_params,
-        ],
-    )
-
     nodes = [
         robot_state_publisher_node,
         controller_manager_node,
         joint_state_broadcaster_spawner,
-        state_interfaces_broadcaster_spawner,
         arm_controller_spawner,
     ]
+
+    if ros_distro != 'humble':
+        # The Humble joint state broadcaster already publishes health interfaces.
+        state_interfaces_broadcaster_spawner = Node(
+            package='controller_manager',
+            executable='spawner',
+            arguments=[
+                'state_interfaces_broadcaster', '--controller-manager', '/controller_manager',
+                *spawner_params,
+            ],
+        )
+        nodes.append(state_interfaces_broadcaster_spawner)
 
     return LaunchDescription(declared_arguments + nodes)

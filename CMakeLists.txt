@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.28)
 project(sts_hardware_interface VERSION 0.3.0)
 
 # Suppress FindBoost policy warning
-if(POLICY CMP0167)
-  cmake_policy(SET CMP0167 NEW)
+if(POLICY CMP0148)
+  cmake_policy(SET CMP0148 OLD)
 endif()
 
 # Require C++23
@@ -77,6 +77,9 @@ add_dependencies(${PROJECT_NAME}_plugin ${PROJECT_NAME}__rosidl_generator_cpp)
 
 # Motor Diagnostics Node
 add_executable(motor_diagnostics_node src/motor_diagnostics_node.cpp)
+if(hardware_interface_VERSION VERSION_LESS 3)
+  target_compile_definitions(motor_diagnostics_node PRIVATE STS_USE_DYNAMIC_JOINT_STATES)
+endif()
 target_link_libraries(motor_diagnostics_node
   rclcpp::rclcpp
   ${diagnostic_msgs_TARGETS}
@@ -141,6 +144,11 @@ install(DIRECTORY launch/
 install(DIRECTORY config/
   DESTINATION share/${PROJECT_NAME}/config
   FILES_MATCHING PATTERN "*.yaml" PATTERN "*.xacro"
+)
+
+install(DIRECTORY urdf/
+  DESTINATION share/${PROJECT_NAME}/urdf
+  FILES_MATCHING PATTERN "*.xacro"
 )
 
 # Install documentation

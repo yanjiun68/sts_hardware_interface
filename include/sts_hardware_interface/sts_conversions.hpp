@@ -113,6 +113,21 @@ inline int rad_s_to_raw_speed(double speed_mag_rad_s, int max_velocity_steps)
     static_cast<double>(max_velocity_steps)));
 }
 
+/** @brief Encode a position-mode trajectory speed while honoring an explicit velocity limit. */
+inline int position_command_speed(
+  double velocity_rad_s, double limit_rad_s, bool has_limit, int max_velocity_steps)
+{
+  if (!has_limit) {
+    return rad_s_to_raw_speed(std::max(0.0, velocity_rad_s), max_velocity_steps);
+  }
+
+  const double magnitude = std::abs(velocity_rad_s);
+  // Position-only points and zero-velocity endpoints still need a finite servo speed cap.
+  const double speed = std::isfinite(magnitude) && magnitude > 0.0 ?
+    std::min(magnitude, limit_rad_s) : limit_rad_s;
+  return std::max(1, rad_s_to_raw_speed(speed, max_velocity_steps));
+}
+
 /**
  * @brief Convert normalized effort [-1.0, +1.0] to motor PWM [-1000, +1000].
  *

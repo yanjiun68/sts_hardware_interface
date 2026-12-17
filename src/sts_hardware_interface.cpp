@@ -3,6 +3,7 @@
 
 #include "sts_hardware_interface/sts_hardware_interface.hpp"
 
+#include <rclcpp/executors.hpp>
 #include <scservo/SMS_STS.h>
 
 #include <algorithm>
@@ -72,9 +73,12 @@ STSHardwareInterface::eeprom_specs()
 
 /** @brief Parse URDF parameters and validate configuration */
 hardware_interface::CallbackReturn STSHardwareInterface::on_init(
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  const hardware_interface::HardwareInfo & params)
+#else
   const hardware_interface::HardwareComponentInterfaceParams & params)
+#endif
 {
-  // Base class stores info_ and prepares the framework-owned interface handles
   if (hardware_interface::SystemInterface::on_init(params) !=
     hardware_interface::CallbackReturn::SUCCESS)
   {
@@ -246,9 +250,16 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_init(
 
   joints_.assign(num_joints, JointConfig{});
 
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  state_values_.assign(num_joints, {});
+  command_values_.assign(num_joints, {});
+  extra_state_values_.clear();
+  extra_command_values_.clear();
+#else
   for (auto & handles : state_handles_) handles.assign(num_joints, nullptr);
   for (auto & handles : cmd_handles_) handles.assign(num_joints, nullptr);
   handles_bound_ = false;
+#endif
 
   // Initialize emergency stop state
   emergency_stop_requested_ = false;
@@ -375,7 +386,7 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_init(
           joint.name.c_str(), joint.parameters.at("max_velocity").c_str());
         return hardware_interface::CallbackReturn::ERROR;
       }
-      if (joints_[i].velocity_max <= 0.0) {
+      if (!std::isfinite(joints_[i].velocity_max) || joints_[i].velocity_max <= 0.0) {
         RCLCPP_ERROR(logger_, "Joint '%s': max_velocity must be greater than 0 (got %.3f)",
           joint.name.c_str(), joints_[i].velocity_max);
         return hardware_interface::CallbackReturn::ERROR;
@@ -405,8 +416,9 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_init(
 
     // Validate command interfaces match operating mode (skipped for readonly joints).
     // For MODE_SERVO: only position is required. velocity (max speed for the move) and
-    //   acceleration are optional — when omitted, speed 0 (= hardware max) and ACC 0
-    //   (= hardware default) are used. proportional_vel_max drives velocity internally
+    //   acceleration are optional. An explicit max_velocity caps moves even when the velocity
+    //   command is missing or zero. Without that cap, raw speed 0 selects the hardware maximum.
+    //   proportional_vel_max drives velocity internally
     //   during SyncWrite when != 0.
     // For MODE_VELOCITY: only velocity is required. acceleration is optional — when omitted,
     //   proportional_acc_max drives ACC internally during SyncWrite, or ACC 0 otherwise.
@@ -468,6 +480,16 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_init(
         joints_[i].initial_position = initial;
       }
     }
+
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+    for (const auto & command : joint.command_interfaces) {
+      const auto name = std::find(kCommandNames.begin(), kCommandNames.end(), command.name);
+      if (name != kCommandNames.end()) {
+        const auto kind = static_cast<CmdKind>(name - kCommandNames.begin());
+        command_values_[i][kind] = cmd_default(kind, i);
+      }
+    }
+#endif
 
     RCLCPP_INFO(logger_, "Joint '%s': motor_id=%d, mode=%d, read-only=%s, limits: pos[%.2f, %.2f] vel[%.2f] eff[%.2f], max_velocity_steps=%d",
       joint.name.c_str(), joints_[i].motor_id, joints_[i].operating_mode,
@@ -601,7 +623,9 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_configure(
 {
   RCLCPP_INFO(logger_, "Configuring STS hardware interface...");
 
+#if HARDWARE_INTERFACE_VERSION_MAJOR != 2
   bind_handles();
+#endif
 
   // Create ROS 2 node for emergency stop service (both mock and real hardware)
   if (!node_) {
@@ -632,6 +656,7 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_configure(
     std::bind(&STSHardwareInterface::one_key_calibration_callback, this,
       std::placeholders::_1, std::placeholders::_2));
 
+#if HARDWARE_INTERFACE_VERSION_MAJOR != 2
   // Enable service introspection: publishes full request/response content to
   // /emergency_stop/_service_event for monitoring activations and releases.
   //
@@ -657,6 +682,9 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_configure(
     safety_qos,
     RCL_SERVICE_INTROSPECTION_CONTENTS);
   RCLCPP_INFO(logger_, "Created /emergency_stop and /one_key_calibration services with introspection enabled");
+#else
+  RCLCPP_INFO(logger_, "Created /emergency_stop and /one_key_calibration services");
+#endif
 
   // Skip serial port initialization in mock mode
   if (enable_mock_mode_) {
@@ -761,17 +789,55 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_configure(
         joint.motor_id, joint.name.c_str(), joint.position_min, joint.position_max, lo, hi, joint.position_center);
       return hardware_interface::CallbackReturn::ERROR;
     }
-    // A failed read returns -1, which never equals lo/hi, so it falls through to the write.
-    const int old_lo = servo_->ReadMinAngleLimit(joint.motor_id);
-    const int old_hi = servo_->ReadMaxAngleLimit(joint.motor_id);
+    // Read both adjacent limits in one packet. A corrupt reply must never trigger EEPROM writes.
+    const auto read_limits = [&]() -> std::optional<std::pair<int, int>> {
+      for (int attempt = 1; attempt <= configure_ping_retry_attempts_; ++attempt) {
+        u8 bytes[4] = {};
+        if (servo_->Read(joint.motor_id, SMS_STS_MIN_ANGLE_LIMIT_L, bytes, sizeof(bytes)) ==
+          static_cast<int>(sizeof(bytes)))
+        {
+          const int min_steps = bytes[0] | (bytes[1] << 8);
+          const int max_steps = bytes[2] | (bytes[3] << 8);
+          if (max_steps <= conversions::STS_MAX_POSITION &&
+            (min_steps < max_steps || (min_steps == 0 && max_steps == 0)))
+          {
+            return std::pair{min_steps, max_steps};
+          }
+        }
+        if (attempt < configure_ping_retry_attempts_) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(configure_ping_retry_delay_ms_));
+        }
+      }
+      return std::nullopt;
+    };
+
+    const auto existing = read_limits();
+    if (!existing) {
+      RCLCPP_ERROR(logger_, "Motor %d (joint '%s'): could not read valid servo angle limits after %d attempts",
+        joint.motor_id, joint.name.c_str(), configure_ping_retry_attempts_);
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    const auto [old_lo, old_hi] = *existing;
     if (old_lo == lo && old_hi == hi) continue;
-    for (const auto & r : {
-        check(servo_->WriteMinAngleLimit(joint.motor_id, static_cast<u16>(lo)), "WriteMinAngleLimit"),
-        check(servo_->WriteMaxAngleLimit(joint.motor_id, static_cast<u16>(hi)), "WriteMaxAngleLimit")}) {
-      if (r.has_value()) {
+
+    // Write the maximum first if the new minimum exceeds the current range. This also
+    // leaves the (0, 0) multiturn setting safely before raising the minimum.
+    const bool max_first = lo >= old_hi;
+    for (const bool write_max : {max_first, !max_first}) {
+      const int target = write_max ? hi : lo;
+      if (target == (write_max ? old_hi : old_lo)) continue;
+      const int result = write_max ?
+        servo_->WriteMaxAngleLimit(joint.motor_id, static_cast<u16>(target)) :
+        servo_->WriteMinAngleLimit(joint.motor_id, static_cast<u16>(target));
+      if (const auto r = check(result, write_max ? "WriteMaxAngleLimit" : "WriteMinAngleLimit")) {
         RCLCPP_ERROR(logger_, "Motor %d (joint '%s'): %s", joint.motor_id, joint.name.c_str(), r->c_str());
         return hardware_interface::CallbackReturn::ERROR;
       }
+    }
+    if (read_limits() != std::pair{lo, hi}) {
+      RCLCPP_ERROR(logger_, "Motor %d (joint '%s'): could not verify servo angle limits [%d, %d] after writing",
+        joint.motor_id, joint.name.c_str(), lo, hi);
+      return hardware_interface::CallbackReturn::ERROR;
     }
     RCLCPP_INFO(logger_, "Motor %d (joint '%s'): servo angle limits [%d, %d] -> [%d, %d] steps, from position limits [%.3f, %.3f] rad",
       joint.motor_id, joint.name.c_str(), old_lo, old_hi, lo, hi, joint.position_min, joint.position_max);
@@ -855,6 +921,46 @@ hardware_interface::CallbackReturn STSHardwareInterface::on_activate(
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+std::vector<hardware_interface::StateInterface> STSHardwareInterface::export_state_interfaces()
+{
+  std::vector<hardware_interface::StateInterface> interfaces;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    const auto & joint = info_.joints[i];
+    for (size_t k = 0; k < STATE_KIND_COUNT; ++k) {
+      interfaces.emplace_back(joint.name, kStateNames[k], &state_values_[i][k]);
+    }
+    for (const auto & state : joint.state_interfaces) {
+      if (std::find(kStateNames.begin(), kStateNames.end(), state.name) == kStateNames.end()) {
+        auto & value = extra_state_values_.try_emplace(
+          joint.name + "/" + state.name, std::numeric_limits<double>::quiet_NaN()).first->second;
+        interfaces.emplace_back(joint.name, state.name, &value);
+      }
+    }
+  }
+  return interfaces;
+}
+
+std::vector<hardware_interface::CommandInterface> STSHardwareInterface::export_command_interfaces()
+{
+  std::vector<hardware_interface::CommandInterface> interfaces;
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    const auto & joint = info_.joints[i];
+    for (const auto & command : joint.command_interfaces) {
+      const auto name = std::find(kCommandNames.begin(), kCommandNames.end(), command.name);
+      if (name != kCommandNames.end()) {
+        interfaces.emplace_back(joint.name, command.name, &*command_values_[i][
+          name - kCommandNames.begin()]);
+      } else {
+        auto & value = extra_command_values_.try_emplace(
+          joint.name + "/" + command.name, std::numeric_limits<double>::quiet_NaN()).first->second;
+        interfaces.emplace_back(joint.name, command.name, &value);
+      }
+    }
+  }
+  return interfaces;
+}
+#else
 /** @brief Describe the state interfaces not declared in the URDF (all 7 are always exported) */
 std::vector<hardware_interface::InterfaceDescription>
 STSHardwareInterface::export_unlisted_state_interface_descriptions()
@@ -907,6 +1013,7 @@ void STSHardwareInterface::bind_handles()
 
   handles_bound_ = true;
 }
+#endif
 
 /** @brief Value of a command that is not declared in the URDF or not yet written */
 double STSHardwareInterface::cmd_default(CmdKind kind, size_t i) const
@@ -926,33 +1033,49 @@ double STSHardwareInterface::cmd_default(CmdKind kind, size_t i) const
 /** @brief Read a joint state (0.0 if the handle is absent) */
 double STSHardwareInterface::state_val(StateKind kind, size_t i) const
 {
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  return state_values_[i][kind];
+#else
   const auto & handle = state_handles_[kind][i];
   double value = 0.0;
   if (handle) (void)handle->get_value(value, true);
   return value;
+#endif
 }
 
 /** @brief Write a joint state (no-op if the handle is absent) */
 void STSHardwareInterface::put_state(StateKind kind, size_t i, double value)
 {
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  state_values_[i][kind] = value;
+#else
   const auto & handle = state_handles_[kind][i];
   if (handle) (void)set_state(handle, value, true);
+#endif
 }
 
 /** @brief Read a joint command (cmd_default() if the interface is not declared) */
 double STSHardwareInterface::cmd_val(CmdKind kind, size_t i) const
 {
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  return command_values_[i][kind].value_or(cmd_default(kind, i));
+#else
   const auto & handle = cmd_handles_[kind][i];
   double value = cmd_default(kind, i);
   if (handle) (void)handle->get_value(value, true);
   return value;
+#endif
 }
 
 /** @brief Write a joint command (no-op if the interface is not declared) */
 void STSHardwareInterface::put_cmd(CmdKind kind, size_t i, double value)
 {
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  if (auto & command = command_values_[i][kind]) *command = value;
+#else
   const auto & handle = cmd_handles_[kind][i];
   if (handle) (void)set_command(handle, value, true);
+#endif
 }
 
 /** @brief Read motor states from hardware */
@@ -1248,13 +1371,11 @@ hardware_interface::return_type STSHardwareInterface::write(
         size_t idx = servo_motor_indices_[j];
         if (proportional_vel_max_ == 0 || max_delta_rad < proportional_vel_deadband_rad_ || max_delta_rad == 0.0) {
           // Proportional velocity disabled, below deadband, or all joints at target: use each joint's commanded max speed.
-          double max_speed = std::max(0.0,
-            conversions::apply_limit(cmd_val(CMD_VELOCITY, idx), 0.0, joints_[idx].velocity_max, joints_[idx].has_velocity_limits));
           servo_sync_speeds_[j] = static_cast<u16>(
-            conversions::rad_s_to_raw_speed(max_speed, joints_[idx].max_velocity_steps));
+            conversions::position_command_speed(cmd_val(CMD_VELOCITY, idx),
+              joints_[idx].velocity_max, joints_[idx].has_velocity_limits, joints_[idx].max_velocity_steps));
         } else if (servo_sync_deltas_[j] == 0.0) {
-          // This joint is already at its target: set speed to 0 (no move)
-          servo_sync_speeds_[j] = 0;
+          servo_sync_speeds_[j] = joints_[idx].has_velocity_limits ? 1 : 0;
         } else {
           // Proportional scaling, but respect per-joint velocity_max. scaled is in raw steps/s
           // (derived from proportional_vel_max_, itself raw); JointConfig::velocity_max is in rad/s - must
@@ -1279,13 +1400,9 @@ hardware_interface::return_type STSHardwareInterface::write(
       // Individual writes for single servo motor or when SyncWrite disabled
       for (size_t idx : servo_motor_indices_) {
         double target_position = conversions::apply_limit(cmd_val(CMD_POSITION, idx), joints_[idx].position_min, joints_[idx].position_max, joints_[idx].has_position_limits);
-        double max_speed = conversions::apply_limit(cmd_val(CMD_VELOCITY, idx), 0.0, joints_[idx].velocity_max, joints_[idx].has_velocity_limits);
-
         int raw_position = conversions::radians_to_raw_position(target_position, joints_[idx].position_center);
-        // rad_s_to_raw_speed: unsigned magnitude conversion for position mode — no sign inversion.
-        // velocity command == 0.0 (not declared / not written) → raw 0 = STS protocol max speed.
-        int raw_max_speed = conversions::rad_s_to_raw_speed(
-          std::max(0.0, max_speed), joints_[idx].max_velocity_steps);
+        int raw_max_speed = conversions::position_command_speed(cmd_val(CMD_VELOCITY, idx),
+          joints_[idx].velocity_max, joints_[idx].has_velocity_limits, joints_[idx].max_velocity_steps);
         int acceleration = conversions::clamp_acceleration(cmd_val(CMD_ACCELERATION, idx));
 
         if (auto r = check_write(servo_->WritePosEx(joints_[idx].motor_id, raw_position, raw_max_speed, acceleration), idx, "position"); r.has_value()) {

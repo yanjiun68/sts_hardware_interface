@@ -164,9 +164,16 @@ class TestMixedModeLaunch(unittest.TestCase):
         self.node.destroy_client(client)
 
     def test_state_interfaces_published(self):
-        """Verify state_interfaces_broadcaster publishes the custom interface values."""
-        from control_msgs.msg import Float64Values
-        received = self._wait_for_topic(
-            '/state_interfaces_broadcaster/values', Float64Values, timeout_sec=45.0)
-        self.assertTrue(
-            received, '/state_interfaces_broadcaster/values not received within 45 seconds')
+        """Verify the broadcaster publishes the custom interface values."""
+        if os.environ.get('ROS_DISTRO') == 'humble':
+            from control_msgs.msg import DynamicJointState
+            topic = '/dynamic_joint_states'
+            received = self._wait_for_topic(topic, DynamicJointState)
+            self.assertTrue(received, f'{topic} not received within 45 seconds')
+            for joint in received[0].interface_values:
+                self.assertIn('temperature', joint.interface_names)
+        else:
+            from control_msgs.msg import Float64Values
+            topic = '/state_interfaces_broadcaster/values'
+            received = self._wait_for_topic(topic, Float64Values)
+            self.assertTrue(received, f'{topic} not received within 45 seconds')

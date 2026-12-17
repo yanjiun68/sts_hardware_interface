@@ -16,5 +16,5 @@
     # Current safety limits
     current_max: 3.0               # A - maximum acceptable motor current
 
-    # state_interfaces_broadcaster controller whose names/values topics are monitored
-    state_topic: state_interfaces_broadcaster
+    # Optional state_topic override. Defaults to dynamic_joint_states on Humble and
+    # state_interfaces_broadcaster (names/values topic prefix) on newer distributions.

@@ -1,0 +1,50 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="pid_roll_pitch_gimbal_v4_nominal_servo">
+  <xacro:include filename="$(find gimbal_v4_description)/urdf/gimbal_nominal_servo.urdf"/>
+  <xacro:arg name="serial_port" default="/dev/ttyACM0"/>
+  <xacro:arg name="baud_rate" default="1000000"/>
+  <xacro:arg name="motor_id_1" default="2"/>
+  <xacro:arg name="motor_id_2" default="1"/>
+  <xacro:arg name="use_mock" default="true"/>
+
+  <!-- Match these neutral encoder counts to the assembled STS gimbal. -->
+  <xacro:property name="roll_center" value="2048"/>
+  <xacro:property name="pitch_center" value="2048"/>
+  <xacro:property name="speed_cap" value="1.0"/>
+  <xacro:property name="limits" value="${xacro.load_yaml('$(find gimbal_v4_description)/config/joint_limits.yaml')}"/>
+
+  <xacro:macro name="sts_position_joint" params="name id center">
+    <joint name="${name}">
+      <param name="motor_id">${id}</param>
+      <param name="operating_mode">0</param>
+      <param name="position_center_steps">${center}</param>
+      <param name="min_position">${limits[name]['lower']}</param>
+      <param name="max_position">${limits[name]['upper']}</param>
+      <param name="max_velocity">${min(speed_cap, limits[name]['velocity'])}</param>
+
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+      <state_interface name="voltage"/>
+      <state_interface name="temperature"/>
+      <state_interface name="current"/>
+      <state_interface name="is_moving"/>
+    </joint>
+  </xacro:macro>
+
+  <ros2_control name="sts_gimbal" type="system">
+    <hardware>
+      <plugin>sts_hardware_interface/STSHardwareInterface</plugin>
+      <param name="serial_port">$(arg serial_port)</param>
+      <param name="baud_rate">$(arg baud_rate)</param>
+      <param name="enable_mock_mode">$(arg use_mock)</param>
+      <param name="use_sync_write">true</param>
+      <param name="hold_position_on_activate">true</param>
+      <param name="reset_states_on_activate">false</param>
+    </hardware>
+    <xacro:sts_position_joint name="roll_joint" id="$(arg motor_id_1)" center="${roll_center}"/>
+    <xacro:sts_position_joint name="pitch_joint" id="$(arg motor_id_2)" center="${pitch_center}"/>
+  </ros2_control>
+</robot>

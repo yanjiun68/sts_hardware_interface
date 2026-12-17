@@ -33,16 +33,59 @@ using hardware_interface::return_type;
 
 // ---- Helpers ----
 
-/// Framework entry point: init() calls on_init() and prepares the URDF-declared interface handles.
+using StateHandles = std::vector<std::shared_ptr<const hardware_interface::StateInterface>>;
+using CommandHandles = std::vector<std::shared_ptr<hardware_interface::CommandInterface>>;
+
+/// Initialize using the entry point provided by the installed ros2_control API.
 static CallbackReturn init_hw(
   sts_hardware_interface::STSHardwareInterface & hw, const hardware_interface::HardwareInfo & info)
 {
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  return hw.on_init(info);
+#else
   hardware_interface::HardwareComponentParams params;
   params.hardware_info = info;
   // The URDF parser fills in the component types; the framework needs them to create handles.
   params.hardware_info.type = "system";
   for (auto & joint : params.hardware_info.joints) {joint.type = "joint";}
   return hw.init(params);
+#endif
+}
+
+static StateHandles export_state_interfaces(sts_hardware_interface::STSHardwareInterface & hw)
+{
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  StateHandles handles;
+  for (auto & handle : hw.export_state_interfaces()) {
+    handles.push_back(std::make_shared<hardware_interface::StateInterface>(std::move(handle)));
+  }
+  return handles;
+#else
+  return hw.on_export_state_interfaces();
+#endif
+}
+
+static CommandHandles export_command_interfaces(sts_hardware_interface::STSHardwareInterface & hw)
+{
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  CommandHandles handles;
+  for (auto & handle : hw.export_command_interfaces()) {
+    handles.push_back(std::make_shared<hardware_interface::CommandInterface>(std::move(handle)));
+  }
+  return handles;
+#else
+  return hw.on_export_command_interfaces();
+#endif
+}
+
+template<class Handle>
+static void read_value(const Handle & handle, double & value)
+{
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  value = handle.get_value();
+#else
+  (void)handle.get_value(value, true);
+#endif
 }
 
 /// Build a minimal valid HardwareInfo for a single velocity-mode motor.
@@ -564,7 +607,7 @@ TEST(HardwareInterfaceExportTest, StateInterfaces) {
   auto info = make_valid_single_motor_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto state_ifaces = hw.on_export_state_interfaces();
+  auto state_ifaces = export_state_interfaces(hw);
   EXPECT_EQ(state_ifaces.size(), 7u);
 
   std::vector<std::string> names;
@@ -584,7 +627,7 @@ TEST(HardwareInterfaceExportTest, CommandInterfacesVelocityMode) {
   auto info = make_valid_single_motor_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 2u);
 
   std::vector<std::string> names;
@@ -597,12 +640,12 @@ TEST(HardwareInterfaceExportTest, CommandInterfacesVelocityMode) {
 
 /// Read the current value of a named command interface of an initialised hardware interface.
 static double get_cmd_value(
-  std::vector<hardware_interface::CommandInterface::SharedPtr> & ifaces, const std::string & name)
+  CommandHandles & ifaces, const std::string & name)
 {
   for (auto & iface : ifaces) {
     if (iface->get_interface_name() == name) {
       double v = -1.0;
-      (void)iface->get_value(v, true);
+      read_value(*iface, v);
       return v;
     }
   }
@@ -616,7 +659,7 @@ TEST(HardwareInterfaceExportTest, ServoAccelerationDefaultsToNonZero) {
   sts_hardware_interface::STSHardwareInterface hw;
   auto info = make_servo_info_with_vel_acc();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   ASSERT_EQ(hw.on_configure(rclcpp_lifecycle::State(
       lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured")),
     CallbackReturn::SUCCESS);
@@ -629,7 +672,7 @@ TEST(HardwareInterfaceExportTest, VelocityAccelerationDefaultsToZero) {
   sts_hardware_interface::STSHardwareInterface hw;
   auto info = make_valid_single_motor_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   ASSERT_EQ(hw.on_configure(rclcpp_lifecycle::State(
       lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured")),
     CallbackReturn::SUCCESS);
@@ -643,7 +686,7 @@ TEST(HardwareInterfaceExportTest, CommandInterfacesPositionMode) {
   auto info = make_valid_position_motor_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 1u);
 }
 
@@ -653,7 +696,7 @@ TEST(HardwareInterfaceExportTest, CommandInterfacesEffortMode) {
   auto info = make_valid_effort_motor_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 1u);
 }
 
@@ -725,8 +768,8 @@ protected:
     ASSERT_EQ(init_hw(*hw_, info_), CallbackReturn::SUCCESS);
 
     // Export interfaces BEFORE configure (they point into hw_'s internal storage)
-    state_ifaces_ = hw_->on_export_state_interfaces();
-    cmd_ifaces_ = hw_->on_export_command_interfaces();
+    state_ifaces_ = export_state_interfaces(*hw_);
+    cmd_ifaces_ = export_command_interfaces(*hw_);
 
     rclcpp_lifecycle::State unconfigured(
       lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
@@ -767,8 +810,8 @@ protected:
 
   std::unique_ptr<sts_hardware_interface::STSHardwareInterface> hw_;
   hardware_interface::HardwareInfo info_{};
-  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_ifaces_;
-  std::vector<hardware_interface::CommandInterface::SharedPtr> cmd_ifaces_;
+  StateHandles state_ifaces_;
+  CommandHandles cmd_ifaces_;
 };
 
 /** @brief Read succeeds */
@@ -790,7 +833,7 @@ TEST_F(HardwareInterfaceMockTest, InitialPositionStateIsValid) {
   auto * pos_state = find_state("position");
   ASSERT_NE(pos_state, nullptr);
   double pos_value = 0.0;
-  (void)pos_state->get_value(pos_value, true);
+  read_value(*pos_state, pos_value);
   EXPECT_FALSE(std::isnan(pos_value));
 }
 
@@ -804,7 +847,7 @@ TEST_F(HardwareInterfaceMockTest, MockVelocityCommandChangesPosition) {
   (void)vel_cmd->set_value(1.0);  // 1 rad/s
 
   double initial_position = 0.0;
-  (void)pos_state->get_value(initial_position, true);
+  read_value(*pos_state, initial_position);
 
   rclcpp::Time t(0, 0, RCL_ROS_TIME);
   rclcpp::Duration dt(0, static_cast<int32_t>(0.1e9));  // 100 ms
@@ -814,7 +857,7 @@ TEST_F(HardwareInterfaceMockTest, MockVelocityCommandChangesPosition) {
 
   // Position should have changed from the initial value
   double final_position = 0.0;
-  (void)pos_state->get_value(final_position, true);
+  read_value(*pos_state, final_position);
   EXPECT_NE(final_position, initial_position);
 }
 
@@ -827,7 +870,7 @@ TEST_F(HardwareInterfaceMockTest, ZeroVelocityCommandHoldsPosition) {
 
   (void)vel_cmd->set_value(0.0);
   double initial_position = 0.0;
-  (void)pos_state->get_value(initial_position, true);
+  read_value(*pos_state, initial_position);
 
   rclcpp::Time t(0, 0, RCL_ROS_TIME);
   rclcpp::Duration dt(0, static_cast<int32_t>(0.1e9));
@@ -836,7 +879,7 @@ TEST_F(HardwareInterfaceMockTest, ZeroVelocityCommandHoldsPosition) {
   hw_->read(t, dt);
 
   double pos_value = 0.0;
-  (void)pos_state->get_value(pos_value, true);
+  read_value(*pos_state, pos_value);
   EXPECT_NEAR(pos_value, initial_position, 1e-9);
 }
 
@@ -922,8 +965,8 @@ TEST_F(HardwareInterfaceMockTest, DeactivateClearsMotionStates) {
   hw_->read(t, d);
 
   double vel_val = 0.0, eff_val = 0.0;
-  (void)vel_state->get_value(vel_val, true);
-  (void)effort_state->get_value(eff_val, true);
+  read_value(*vel_state, vel_val);
+  read_value(*effort_state, eff_val);
   ASSERT_NE(vel_val, 0.0) << "Pre-condition: velocity state must be non-zero before deactivate";
   ASSERT_NE(eff_val, 0.0) << "Pre-condition: effort state must be non-zero before deactivate";
 
@@ -931,8 +974,8 @@ TEST_F(HardwareInterfaceMockTest, DeactivateClearsMotionStates) {
     lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "active");
   ASSERT_EQ(hw_->on_deactivate(active), CallbackReturn::SUCCESS);
 
-  (void)vel_state->get_value(vel_val, true);
-  (void)effort_state->get_value(eff_val, true);
+  read_value(*vel_state, vel_val);
+  read_value(*effort_state, eff_val);
   EXPECT_NEAR(vel_val, 0.0, 1e-9);
   EXPECT_NEAR(eff_val, 0.0, 1e-9);
 }
@@ -956,21 +999,21 @@ TEST_F(HardwareInterfaceMockTest, IsMovingReflectsVelocityThreshold) {
   (void)vel_cmd->set_value(0.0);
   hw_->write(t, d);
   hw_->read(t, d);
-  (void)is_moving->get_value(val, true);
+  read_value(*is_moving, val);
   EXPECT_NEAR(val, 0.0, 1e-9) << "Zero velocity should not be moving";
 
   // Above threshold (1.0 rad/s > 0.01) → moving
   (void)vel_cmd->set_value(1.0);
   hw_->write(t, d);
   hw_->read(t, d);
-  (void)is_moving->get_value(val, true);
+  read_value(*is_moving, val);
   EXPECT_NEAR(val, 1.0, 1e-9) << "1.0 rad/s should be moving";
 
   // Below threshold (0.005 rad/s < 0.01) → not moving
   (void)vel_cmd->set_value(0.005);
   hw_->write(t, d);
   hw_->read(t, d);
-  (void)is_moving->get_value(val, true);
+  read_value(*is_moving, val);
   EXPECT_NEAR(val, 0.0, 1e-9) << "0.005 rad/s (below threshold) should not be moving";
 }
 
@@ -990,9 +1033,9 @@ TEST_F(HardwareInterfaceMockTest, ZeroVelocityProducesBaselineSensors) {
   hw_->read(t, d);
 
   double v = 0.0, tmp = 0.0, cur = -1.0;
-  (void)voltage->get_value(v, true);
-  (void)temp->get_value(tmp, true);
-  (void)current->get_value(cur, true);
+  read_value(*voltage, v);
+  read_value(*temp, tmp);
+  read_value(*current, cur);
   EXPECT_NEAR(v, 12.0, 1e-6);
   EXPECT_NEAR(tmp, 25.0, 1e-6);
   EXPECT_NEAR(cur, 0.0, 1e-9);
@@ -1019,10 +1062,10 @@ TEST_F(HardwareInterfaceMockTest, NonZeroVelocityDrivesAllSensorStates) {
   hw_->read(t, d);
 
   double v = 0.0, tmp = 0.0, cur = 0.0, eff = 0.0;
-  (void)voltage->get_value(v, true);
-  (void)temp->get_value(tmp, true);
-  (void)current->get_value(cur, true);
-  (void)effort->get_value(eff, true);
+  read_value(*voltage, v);
+  read_value(*temp, tmp);
+  read_value(*current, cur);
+  read_value(*effort, eff);
   EXPECT_LT(v, 12.0);
   EXPECT_GT(tmp, 25.0);
   EXPECT_GT(cur, 0.0);
@@ -1105,8 +1148,8 @@ TEST_F(HardwareInterfaceEmergencyStopTest, EmergencyStopClearsMotionState) {
   hw_->read(t, d);    // velocity state and command are both 0 → is_moving = 0
 
   double vel_val = 999.0, is_moving_val = -1.0;
-  (void)vel_cmd->get_value(vel_val, true);
-  (void)is_moving->get_value(is_moving_val, true);
+  read_value(*vel_cmd, vel_val);
+  read_value(*is_moving, is_moving_val);
   EXPECT_NEAR(vel_val, 0.0, 1e-9);
   EXPECT_NEAR(is_moving_val, 0.0, 1e-9);
 }
@@ -1135,7 +1178,7 @@ TEST_F(HardwareInterfaceEmergencyStopTest, EmergencyStopReleaseAllowsVelocityCom
   hw_->write(t, d);
 
   double vel_val = 0.0;
-  (void)vel_cmd->get_value(vel_val, true);
+  read_value(*vel_cmd, vel_val);
   EXPECT_NEAR(vel_val, 3.0, 1e-9);
 }
 
@@ -1153,7 +1196,7 @@ TEST_F(HardwareInterfaceEmergencyStopTest, EmergencyStopLeavesAccelerationUnchan
   hw_->write(t, d);  // emergency stop clears motion commands
 
   double acc_val = 0.0;
-  (void)acc_cmd->get_value(acc_val, true);
+  read_value(*acc_cmd, acc_val);
   EXPECT_NEAR(acc_val, 42.0, 1e-9);
 }
 
@@ -1179,7 +1222,7 @@ TEST_F(HardwareInterfaceServoEmergencyStopTest, EmergencyStopKeepsServoDefaultAc
   hw_->write(t, d);
 
   double acc_val = 0.0;
-  (void)acc_cmd->get_value(acc_val, true);
+  read_value(*acc_cmd, acc_val);
   EXPECT_NEAR(acc_val, 100.0, 1e-9);
 }
 
@@ -1195,14 +1238,14 @@ protected:
     hw_ = std::make_unique<sts_hardware_interface::STSHardwareInterface>();
     info_ = make_two_motor_info();
     ASSERT_EQ(init_hw(*hw_, info_), CallbackReturn::SUCCESS);
-    state_ifaces_ = hw_->on_export_state_interfaces();
-    cmd_ifaces_ = hw_->on_export_command_interfaces();
+    state_ifaces_ = export_state_interfaces(*hw_);
+    cmd_ifaces_ = export_command_interfaces(*hw_);
   }
 
   std::unique_ptr<sts_hardware_interface::STSHardwareInterface> hw_;
   hardware_interface::HardwareInfo info_{};
-  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_ifaces_;
-  std::vector<hardware_interface::CommandInterface::SharedPtr> cmd_ifaces_;
+  StateHandles state_ifaces_;
+  CommandHandles cmd_ifaces_;
 };
 
 /** @brief 2 joints × 7 state interfaces = 14; command interfaces: 2 + 1 = 3 */
@@ -1380,8 +1423,8 @@ double position_command_after_reactivate(
     info.hardware_parameters["hold_position_on_activate"] = hold_param;
   }
   EXPECT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
-  auto state_ifaces = hw.on_export_state_interfaces();  // the framework always exports both
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto state_ifaces = export_state_interfaces(hw);  // the framework always exports both
+  auto cmd_ifaces = export_command_interfaces(hw);
 
   rclcpp_lifecycle::State unconfigured(
     lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
@@ -1407,7 +1450,7 @@ double position_command_after_reactivate(
   EXPECT_EQ(hw.on_activate(inactive), CallbackReturn::SUCCESS);
 
   double v = -1.0;
-  (void)pos_cmd->get_value(v, true);
+  read_value(*pos_cmd, v);
   return v;
 }
 }  // namespace
@@ -1447,7 +1490,7 @@ TEST(HardwareInterfaceHoldPositionTest, VelocityJointCommandIsNotAffected) {
   auto info = make_valid_single_motor_info();
   info.hardware_parameters["hold_position_on_activate"] = "true";
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
 
   rclcpp_lifecycle::State unconfigured(
     lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
@@ -1465,7 +1508,7 @@ TEST(HardwareInterfaceHoldPositionTest, VelocityJointCommandIsNotAffected) {
   for (auto & iface : cmd_ifaces) {
     if (iface->get_interface_name() == "velocity") {
       double v = 0.0;
-      (void)iface->get_value(v, true);
+      read_value(*iface, v);
       EXPECT_NEAR(v, 2.0, 1e-9);
     }
   }
@@ -1483,8 +1526,8 @@ protected:
     hw_ = std::make_unique<sts_hardware_interface::STSHardwareInterface>();
     info_ = make_valid_effort_motor_info();
     ASSERT_EQ(init_hw(*hw_, info_), CallbackReturn::SUCCESS);
-    state_ifaces_ = hw_->on_export_state_interfaces();
-    cmd_ifaces_ = hw_->on_export_command_interfaces();
+    state_ifaces_ = export_state_interfaces(*hw_);
+    cmd_ifaces_ = export_command_interfaces(*hw_);
 
     rclcpp_lifecycle::State unconfigured(
       lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
@@ -1522,8 +1565,8 @@ protected:
 
   std::unique_ptr<sts_hardware_interface::STSHardwareInterface> hw_;
   hardware_interface::HardwareInfo info_{};
-  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_ifaces_;
-  std::vector<hardware_interface::CommandInterface::SharedPtr> cmd_ifaces_;
+  StateHandles state_ifaces_;
+  CommandHandles cmd_ifaces_;
 };
 
 /** @brief In PWM mock: velocity = effort * 10.0, position += velocity * dt */
@@ -1542,7 +1585,7 @@ TEST_F(HardwareInterfacePwmMockTest, PwmEffortCommandDrivesPositionChange) {
   hw_->read(t, dt);
 
   double pos = 0.0;
-  (void)pos_state->get_value(pos, true);
+  read_value(*pos_state, pos);
   EXPECT_NEAR(pos, 0.5, 1e-6);
 }
 
@@ -1561,7 +1604,7 @@ TEST_F(HardwareInterfacePwmMockTest, PwmZeroEffortHoldsPosition) {
   hw_->read(t, dt);
 
   double pos = 0.0;
-  (void)pos_state->get_value(pos, true);
+  read_value(*pos_state, pos);
   EXPECT_NEAR(pos, 0.0, 1e-9);
 }
 
@@ -1577,8 +1620,8 @@ protected:
     hw_ = std::make_unique<sts_hardware_interface::STSHardwareInterface>();
     info_ = make_servo_info_with_velocity();  // position + velocity for mock stepping tests
     ASSERT_EQ(init_hw(*hw_, info_), CallbackReturn::SUCCESS);
-    state_ifaces_ = hw_->on_export_state_interfaces();
-    cmd_ifaces_ = hw_->on_export_command_interfaces();
+    state_ifaces_ = export_state_interfaces(*hw_);
+    cmd_ifaces_ = export_command_interfaces(*hw_);
 
     rclcpp_lifecycle::State unconfigured(
       lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
@@ -1616,8 +1659,8 @@ protected:
 
   std::unique_ptr<sts_hardware_interface::STSHardwareInterface> hw_;
   hardware_interface::HardwareInfo info_{};
-  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_ifaces_;
-  std::vector<hardware_interface::CommandInterface::SharedPtr> cmd_ifaces_;
+  StateHandles state_ifaces_;
+  CommandHandles cmd_ifaces_;
 };
 
 /** @brief Overshoot branch: |error| > max_step → step by max_step */
@@ -1640,7 +1683,7 @@ TEST_F(HardwareInterfaceServoMockTest, PositionStepsWhenTargetFarAndSpeedSmall) 
   hw_->read(t, dt);
 
   double pos = 0.0;
-  (void)pos_state->get_value(pos, true);
+  read_value(*pos_state, pos);
   // Should have stepped by exactly max_step = 0.01 * 0.01 = 0.0001
   EXPECT_NEAR(pos, 0.0001, 1e-9);
 }
@@ -1664,7 +1707,7 @@ TEST_F(HardwareInterfaceServoMockTest, PositionSnapsWhenCloseEnough) {
   hw_->read(t, dt);
 
   double pos = 0.0;
-  (void)pos_state->get_value(pos, true);
+  read_value(*pos_state, pos);
   EXPECT_NEAR(pos, 0.05, 1e-9);
 }
 
@@ -1689,7 +1732,7 @@ TEST_F(HardwareInterfaceServoMockTest, SteppingVelocityDerivedFromDisplacement) 
   hw_->read(t, dt);
 
   double vel = 0.0;
-  (void)vel_state->get_value(vel, true);
+  read_value(*vel_state, vel);
   // derived velocity = (max_speed * dt_sec) / dt_sec = max_speed
   EXPECT_NEAR(vel, max_speed, 1e-9);
 }
@@ -1713,7 +1756,7 @@ TEST_F(HardwareInterfaceServoMockTest, NegativePositionErrorStepsBackward) {
   hw_->read(t, dt_snap);
 
   double pos_after_snap = 0.0;
-  (void)pos_state->get_value(pos_after_snap, true);
+  read_value(*pos_state, pos_after_snap);
   ASSERT_NEAR(pos_after_snap, 1.0, 1e-9);
 
   // Now command negative direction: target = -3.0, slow speed → steps backward
@@ -1724,7 +1767,7 @@ TEST_F(HardwareInterfaceServoMockTest, NegativePositionErrorStepsBackward) {
   hw_->read(t, dt_step);
 
   double pos_after_step = 0.0;
-  (void)pos_state->get_value(pos_after_step, true);
+  read_value(*pos_state, pos_after_step);
   // Stepped backward: new pos = 1.0 - 0.0001 = 0.9999
   EXPECT_NEAR(pos_after_step, 1.0 - 0.0001, 1e-9);
 }
@@ -1893,7 +1936,7 @@ TEST(HardwareInterfaceExportTest, CommandInterfacesServoModeWithVelocityAndAcc) 
   auto info = make_servo_info_with_vel_acc();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 3u);
 
   std::vector<std::string> names;
@@ -1911,7 +1954,7 @@ TEST(HardwareInterfaceExportTest, CommandInterfacesVelocityModeWithoutAccelerati
   auto info = make_velocity_info_no_acc();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 1u);
 
   std::vector<std::string> names;
@@ -1940,7 +1983,7 @@ TEST(HardwareInterfaceReadonlyTest, ReadonlyJointExportsNoCommandInterfaces) {
   auto info = make_readonly_joint_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 0u);
 }
 
@@ -1950,7 +1993,7 @@ TEST(HardwareInterfaceReadonlyTest, ReadonlyJointStillExportsStateInterfaces) {
   auto info = make_readonly_joint_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto state_ifaces = hw.on_export_state_interfaces();
+  auto state_ifaces = export_state_interfaces(hw);
   EXPECT_GT(state_ifaces.size(), 0u);
 }
 
@@ -1961,7 +2004,7 @@ TEST(HardwareInterfaceReadonlyTest, MixedReadonlyAndWritableJointsExportCorrectl
   auto info = make_mixed_readonly_info();
   ASSERT_EQ(init_hw(hw, info), CallbackReturn::SUCCESS);
 
-  auto cmd_ifaces = hw.on_export_command_interfaces();
+  auto cmd_ifaces = export_command_interfaces(hw);
   EXPECT_EQ(cmd_ifaces.size(), 1u);
   EXPECT_EQ(cmd_ifaces[0]->get_prefix_name(), "wheel_joint");
 }
@@ -2361,7 +2404,7 @@ TEST_F(HardwareInterfaceOneKeyCalibrationTest, SetsPositionToEncoderMidpoint) {
   auto * position = find_state("position");
   ASSERT_NE(position, nullptr);
   double position_val = 0.0;
-  (void)position->get_value(position_val, true);
+  read_value(*position, position_val);
 
   const double expected = sts_hardware_interface::conversions::raw_position_to_radians(
     sts_hardware_interface::conversions::STS_MIDPOINT_RAW_POSITION,

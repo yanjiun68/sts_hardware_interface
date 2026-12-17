@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -15,6 +16,7 @@
 #include "hardware_interface/handle.hpp"
 #include "hardware_interface/hardware_info.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
+#include "hardware_interface/version.h"
 #include "rclcpp/clock.hpp"
 #include "rclcpp/duration.hpp"
 #include "rclcpp/logger.hpp"
@@ -63,7 +65,11 @@ public:
 
   /** @brief Parse URDF parameters and validate configuration */
   hardware_interface::CallbackReturn on_init(
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+    const hardware_interface::HardwareInfo & params) override;
+#else
     const hardware_interface::HardwareComponentInterfaceParams & params) override;
+#endif
 
   /** @brief Initialize serial communication and verify motors */
   hardware_interface::CallbackReturn on_configure(
@@ -89,9 +95,14 @@ public:
   hardware_interface::CallbackReturn on_error(
     const rclcpp_lifecycle::State & previous_state) override;
 
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
+  std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
+#else
   /** @brief Export the state interfaces missing from the URDF (all 7 are always exported) */
   std::vector<hardware_interface::InterfaceDescription>
   export_unlisted_state_interface_descriptions() override;
+#endif
 
   /** @brief Read motor states from hardware */
   hardware_interface::return_type read(
@@ -166,9 +177,7 @@ private:
   // in on_configure, freed via syncReadEnd in on_cleanup/on_shutdown) =====
   std::vector<std::uint8_t> read_sync_ids_;
 
-  // ===== PER-JOINT STATE / COMMAND HANDLES (framework-owned, indexed by [kind][joint]) =====
-  // State handles always exist (URDF-declared or exported as unlisted); a command handle is null
-  // when the interface is not declared in the URDF, in which case cmd_val() returns cmd_default().
+  // ===== PER-JOINT STATE / COMMAND HANDLES =====
   enum StateKind : size_t {
     ST_POSITION, ST_VELOCITY, ST_EFFORT, ST_VOLTAGE, ST_TEMPERATURE, ST_CURRENT, ST_IS_MOVING,
     STATE_KIND_COUNT
@@ -182,6 +191,13 @@ private:
   static constexpr std::array<const char *, CMD_KIND_COUNT> kCommandNames = {
     "position", "velocity", "acceleration", "effort"};
 
+#if HARDWARE_INTERFACE_VERSION_MAJOR == 2
+  // Humble's exported handles point to these values. Allocate storage once in on_init().
+  std::vector<std::array<double, STATE_KIND_COUNT>> state_values_;
+  std::vector<std::array<std::optional<double>, CMD_KIND_COUNT>> command_values_;
+  std::map<std::string, double> extra_state_values_;
+  std::map<std::string, double> extra_command_values_;
+#else
   std::array<std::vector<hardware_interface::StateInterface::SharedPtr>, STATE_KIND_COUNT>
   state_handles_;
   std::array<std::vector<hardware_interface::CommandInterface::SharedPtr>, CMD_KIND_COUNT>
@@ -190,6 +206,7 @@ private:
 
   /** @brief Fetch the framework-owned handles (call in on_configure, after interfaces are exported) */
   void bind_handles();
+#endif
   /** @brief Value of a command that is undeclared or not yet written */
   double cmd_default(CmdKind kind, size_t i) const;
   /** @brief Read a joint state (0.0 if the handle is absent) */

@@ -1,0 +1,20 @@
+controller_manager:
+  ros__parameters:
+    update_rate: 100  # Control loop frequency in Hz.
+    # Controller plugins loaded by the launch file.
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+joint_state_broadcaster:
+  ros__parameters:
+    # Nothing else shares this control system, so publish all of its feedback interfaces.
+    use_local_topics: false
+
+arm_controller:
+  ros__parameters:
+    joints: [pitch_joint, roll_joint]  # Outer and inner gimbal axes from the V4 URDF.
+    command_interfaces: [position, velocity]  # Position in radians and speed in rad/s.
+    state_interfaces: [position, velocity]  # Measured position and velocity used for feedback.
+    allow_partial_joints_goal: true  # Accept goals for either axis or both axes.
