@@ -270,43 +270,20 @@ int SCS::writeWord(u8 ID, u8 MemAddr, u16 wDat)
 // Servo ID, MemAddr memory table address, return data nData, data length nLen
 int SCS::Read(u8 ID, u8 MemAddr, u8* nData, u8 nLen)
 {
-	// NULL pointer check
-	if (!nData) {
+	response_ = Response::Unknown;
+	Error = 0;
+	if (!nData || nLen > SCSERVO_MAX_DATA_SIZE) {
 		return 0;
 	}
-
-	// Validate buffer size against maximum data size
-	if (nLen > SCSERVO_MAX_DATA_SIZE) {
-		return 0;
-	}
-
 	rFlushSCS();
 	writeBuf(ID, MemAddr, &nLen, 1, INST_READ);
 	wFlushSCS();
 
-	u8 bBuf[SCSERVO_BUFFER_SIZE];
-	u8 i;
-	u8 calSum = 0;
-	int Size = readSCS(bBuf, nLen + 6);
-	// printf("nLen+6 = %d, Size = %d\n", nLen+6, Size);
-	if (Size != (nLen + 6)) {
+	u8 buffer[SCSERVO_BUFFER_SIZE];
+	if (!receiveStatus(ID, buffer, nLen)) {
 		return 0;
 	}
-	// for(i=0; i<Size; i++){
-	// printf("%x\n", bBuf[i]);
-	//}
-	if (bBuf[0] != 0xff || bBuf[1] != 0xff || bBuf[2] != ID || bBuf[3] != nLen + 2) {
-		return 0;
-	}
-	for (i = 2; i < (Size - 1); i++) {
-		calSum += bBuf[i];
-	}
-	calSum = ~calSum;
-	if (calSum != bBuf[Size - 1]) {
-		return 0;
-	}
-	memcpy(nData, bBuf + 5, nLen);
-	Error = bBuf[4];
+	memcpy(nData, buffer + 5, nLen);
 	return nLen;
 }
 
@@ -358,40 +335,15 @@ int SCS::readWord(u8 ID, u8 MemAddr)
  * Sends ping command and waits for response to verify servo connectivity.
  *
  * @param ID Servo ID to ping
- * @return Servo ID on success, -1 on timeout (servo not responding)
+ * @return Servo ID on success, -1 if no valid response arrived
  */
 int SCS::Ping(u8 ID)
 {
 	rFlushSCS();
 	writeBuf(ID, 0, NULL, 0, INST_PING);
 	wFlushSCS();
-	Error = 0;
-
-	u8 bBuf[6];
-	u8 i;
-	u8 calSum = 0;
-	int Size = readSCS(bBuf, 6);
-	if (Size != 6) {
-		return -1;
-	}
-	if (bBuf[0] != 0xff || bBuf[1] != 0xff) {
-		return -1;
-	}
-	if (bBuf[2] != ID && ID != 0xfe) {
-		return -1;
-	}
-	if (bBuf[3] != 2) {
-		return -1;
-	}
-	for (i = 2; i < (Size - 1); i++) {
-		calSum += bBuf[i];
-	}
-	calSum = ~calSum;
-	if (calSum != bBuf[Size - 1]) {
-		return -1;
-	}
-	Error = bBuf[2];
-	return Error;
+	u8 buffer[6];
+	return receiveStatus(ID, buffer, 0, ID == 0xfe) ? buffer[2] : -1;
 }
 
 /**
@@ -401,38 +353,49 @@ int SCS::Ping(u8 ID)
  * level is enabled (Level != 0) and not broadcasting (ID != 0xfe).
  *
  * @param ID Servo ID to receive ack from
- * @return 1 on success (valid ack received), 0 on failure or when Level=0
+ * @return 1 for a valid or unrequested ack, 0 for a failed ack
  */
 int SCS::Ack(u8 ID)
 {
 	Error = 0;
-	if (ID != 0xfe && Level) {
-		u8 bBuf[6];
-		u8 i;
-		u8 calSum = 0;
-		int Size = readSCS(bBuf, 6);
-		if (Size != 6) {
-			return 0;
-		}
-		if (bBuf[0] != 0xff || bBuf[1] != 0xff) {
-			return 0;
-		}
-		if (bBuf[2] != ID) {
-			return 0;
-		}
-		if (bBuf[3] != 2) {
-			return 0;
-		}
-		for (i = 2; i < (Size - 1); i++) {
-			calSum += bBuf[i];
-		}
-		calSum = ~calSum;
-		if (calSum != bBuf[Size - 1]) {
-			return 0;
-		}
-		Error = bBuf[4];
+	if (ID == 0xfe || !Level) {
+		response_ = Response::NoAckExpected;
+		return 1;
 	}
-	return 1;
+	u8 buffer[6];
+	return receiveStatus(ID, buffer, 0) ? 1 : 0;
+}
+
+bool SCS::receiveStatus(u8 ID, u8* buffer, u8 dataSize, bool broadcastId)
+{
+	Error = 0;
+	const int expected = dataSize + 6;
+	const int count = readSCS(buffer, expected);
+	if (count <= 0) {
+		response_ = Response::Timeout;
+	} else if (count < 2) {
+		response_ = Response::Partial;
+	} else if (buffer[0] != 0xff || buffer[1] != 0xff) {
+		response_ = Response::Header;
+	} else if (count >= 3 && !broadcastId && buffer[2] != ID) {
+		response_ = Response::Id;
+	} else if (count >= 4 && buffer[3] != dataSize + 2) {
+		response_ = Response::Length;
+	} else if (count < expected) {
+		response_ = Response::Partial;
+	} else {
+		u8 sum = 0;
+		for (int i = 2; i < expected; ++i) {
+			sum += buffer[i];
+		}
+		if (sum == 0xff) {
+			Error = buffer[4];
+			response_ = Response::Ok;
+			return true;
+		}
+		response_ = Response::Checksum;
+	}
+	return false;
 }
 
 /**

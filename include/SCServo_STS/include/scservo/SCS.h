@@ -129,9 +129,12 @@ class SCS
 	/**
 	 * @brief Ping servo to check connection
 	 * @param ID Servo ID to ping
-	 * @return Servo error status on success, -1 on failure
+	 * @return Responding servo ID on success, -1 on failure. Error holds packet status.
 	 */
 	int Ping(u8 ID);
+
+	enum class Response { Unknown, Ok, Timeout, Partial, Header, Id, Length, Checksum, NoAckExpected };
+	Response lastResponse() const { return response_; }
 	int syncReadPacketTx(u8 ID[], u8 IDN, u8 MemAddr, u8 nLen); // Send sync-read instruction packet
 	int syncReadPacketRx(u8 ID,
 	                     u8* nDat); // Decode sync-read response packet; returns byte count on success, 0 on failure
@@ -161,6 +164,8 @@ class SCS
 	void writeBuf(u8 ID, u8 MemAddr, u8* nDat, u8 nLen, u8 Fun);
 	void Host2SCS(u8* DataL, u8* DataH, u16 Data); // Split one 16-bit value into two 8-bit values
 	u16 SCS2Host(u8 DataL, u8 DataH);              // Combine two 8-bit values into one 16-bit value
+	bool receiveStatus(u8 ID, u8* buffer, u8 dataSize, bool broadcastId = false);
+	Response response_ = Response::Unknown;
 	int Ack(u8 ID);                                // Return response
 
 	// Helper for reading signed words with direction bit

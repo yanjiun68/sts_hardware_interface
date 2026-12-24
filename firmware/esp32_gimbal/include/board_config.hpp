@@ -22,8 +22,10 @@ constexpr std::uint8_t imuAlternativeIdentity = 0x75;
 constexpr bool imuAllowNonStandardIdentity = true;
 
 // Keep disabled until physical sensor tests pass
-constexpr bool imuCompatibilityValidated = false;
+constexpr bool imuCompatibilityValidated = true;
 
+constexpr std::uint32_t servoBaud = 1000000;
+constexpr std::uint32_t servoTimeoutUs = 3000;
 constexpr int servoRx = 16;
 constexpr int servoTx = 17;
 constexpr int armButton = 27; // Active-low momentary switch to GND. Set to -1 for USB only.

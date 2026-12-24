@@ -8,6 +8,9 @@ namespace gimbal {
 
 constexpr std::size_t axisCount = 2;
 constexpr int maxEncoder = 4095;
+constexpr std::uint32_t maxImuAgeUs = 50000;
+constexpr std::uint32_t maxServoAgeUs = 100000;
+constexpr unsigned calibrationSamples = 200;
 constexpr float twoPi = 6.28318530718f;
 
 // Per-axis values are ordered outer roll, then inner pitch.
@@ -67,6 +70,14 @@ enum class Fault {
 const char* stateName(State state);
 const char* faultName(Fault fault);
 
+struct CalibrationDiagnostics {
+  unsigned consecutive = 0;
+  unsigned accepted = 0, gravityRejects = 0, gyroRejects = 0;
+  unsigned timingResets = 0, orientationResets = 0, invalidSamples = 0;
+  float accelerationG = 0.0f, gyroRadSec = 0.0f;
+  const char* lastRejection = "none";
+};
+
 // Hardware-independent leveling controller. The caller supplies timestamps and owns the buses.
 class Controller {
 public:
@@ -85,6 +96,13 @@ public:
   void activate(std::uint32_t nowUs);
   void disarm();
   void latchFault(Fault fault);
+  void clearFault();
+  void expireFeedback(std::uint32_t nowUs);
+  bool imuFresh(std::uint32_t nowUs) const;
+  bool servoFresh(std::size_t axis, std::uint32_t nowUs) const;
+  bool servoInTravel(std::size_t axis) const;
+  void noteInvalidCalibrationSample();
+  const CalibrationDiagnostics& calibration() const { return calibration_; }
   Fault staleFeedback(std::uint32_t nowUs) const;
   // Recompute position and speed commands. A false result means to skip the servo write.
   bool updateTargets(std::uint32_t nowUs);
@@ -133,7 +151,7 @@ private:
   std::array<VelocityPid, axisCount> speedPid_{};
 
   // Keep stationary calibration accumulators separate from the live gravity estimate.
-  unsigned calibrationCount_ = 0;
+  CalibrationDiagnostics calibration_;
   Vector3 firstDown_{};
   Vector3 downSum_{};
   Vector3 gyroSum_{};

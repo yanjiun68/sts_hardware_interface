@@ -9,9 +9,6 @@ namespace {
 // The 12-bit encoder covers one revolution. Allow two counts of tolerance on feedback checks.
 constexpr float encoderStepRad = twoPi / 4096.0f;
 constexpr float encoderTravelTolerance = 2.0f * encoderStepRad;
-constexpr std::uint32_t maxImuAgeUs = 50000;
-constexpr std::uint32_t maxServoAgeUs = 100000;
-constexpr unsigned calibrationSamples = 200;
 
 Vector3 add(Vector3 a, Vector3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vector3 scale(Vector3 v, float s) { return {v.x * s, v.y * s, v.z * s}; }
@@ -133,7 +130,7 @@ bool Controller::beginCalibration() {
   calibrating_ = true;
   calibrated_ = false;
   haveImu_ = false;
-  calibrationCount_ = 0;
+  calibration_ = {};
   return true;
 }
 
@@ -141,6 +138,7 @@ void Controller::sampleImu(const ImuSample& sample, std::uint32_t nowUs) {
   const float accelG = std::sqrt(dot(sample.accelerationG, sample.accelerationG));
   const float rateSquared = dot(sample.gyroRadPerSec, sample.gyroRadPerSec);
   if (!std::isfinite(accelG) || !std::isfinite(rateSquared)) {
+    noteInvalidCalibrationSample();
     return;
   }
   const std::uint32_t elapsedUs = nowUs - lastImuUs_;
@@ -151,23 +149,35 @@ void Controller::sampleImu(const ImuSample& sample, std::uint32_t nowUs) {
   const bool gravityPlausible = accelG >= 0.90f && accelG <= 1.10f;
 
   if (calibrating_) {
-    // Motion or gaps in sampling restart the window used to estimate gravity and gyro bias.
-    if (!gravityPlausible || rateSquared > 0.08f * 0.08f) {
-      calibrationCount_ = 0;
+    calibration_.accelerationG = accelG;
+    calibration_.gyroRadSec = std::sqrt(rateSquared);
+    const bool gyroRejected = rateSquared > 0.08f * 0.08f;
+    if (!gravityPlausible || gyroRejected) {
+      calibration_.gravityRejects += !gravityPlausible;
+      calibration_.gyroRejects += gyroRejected;
+      calibration_.lastRejection = !gravityPlausible ? "gravity" : "motion";
+      calibration_.consecutive = 0;
       return;
     }
     const auto down = scale(sample.accelerationG, -1.0f / accelG);
-    if (!continuous || (calibrationCount_ > 0 && dot(down, firstDown_) < 0.9986f)) {
-      calibrationCount_ = 0;
+    if (calibration_.consecutive && !continuous) {
+      ++calibration_.timingResets;
+      calibration_.lastRejection = "timing_gap";
+      calibration_.consecutive = 0;
+    } else if (calibration_.consecutive && dot(down, firstDown_) < 0.9986f) {
+      ++calibration_.orientationResets;
+      calibration_.lastRejection = "orientation_change";
+      calibration_.consecutive = 0;
     }
-    if (calibrationCount_ == 0) {
+    if (calibration_.consecutive == 0) {
       firstDown_ = down;
       downSum_ = {};
       gyroSum_ = {};
     }
     downSum_ = add(downSum_, down);
     gyroSum_ = add(gyroSum_, sample.gyroRadPerSec);
-    if (++calibrationCount_ == calibrationSamples) {
+    ++calibration_.accepted;
+    if (++calibration_.consecutive == calibrationSamples) {
       referenceDown_ = unit(downSum_);
       estimatedDown_ = referenceDown_;
       gyroBias_ = scale(gyroSum_, 1.0f / calibrationSamples);
@@ -249,24 +259,64 @@ void Controller::disarm() {
 
 // Loss of IMU feedback requires a new reference before the controller can arm again.
 void Controller::latchFault(Fault fault) {
+  if (state_ != State::Fault) {
+    fault_ = fault;
+  }
   state_ = State::Fault;
-  fault_ = fault;
   calibrating_ = false;
   if (fault == Fault::ImuStale) {
     calibrated_ = false;
   }
 }
 
+void Controller::noteInvalidCalibrationSample() {
+  if (calibrating_) {
+    ++calibration_.invalidSamples;
+    calibration_.lastRejection = "invalid_sample";
+  }
+}
+
+void Controller::clearFault() {
+  if (state_ == State::Fault) {
+    state_ = State::Disarmed;
+    fault_ = Fault::None;
+  }
+}
+
+void Controller::expireFeedback(std::uint32_t nowUs) {
+  // Once a sample expires, a complete micros() rollover must not make it fresh again.
+  if (!imuFresh(nowUs)) {
+    haveImu_ = false;
+  }
+  for (std::size_t axis = 0; axis < axisCount; ++axis) {
+    if (!servoFresh(axis, nowUs)) {
+      havePosition_[axis] = false;
+    }
+  }
+}
+
+bool Controller::imuFresh(std::uint32_t nowUs) const {
+  return haveImu_ && nowUs - lastImuUs_ <= maxImuAgeUs;
+}
+
+bool Controller::servoFresh(std::size_t axis, std::uint32_t nowUs) const {
+  return havePosition_[axis] && nowUs - lastPositionUs_[axis] <= maxServoAgeUs;
+}
+
+bool Controller::servoInTravel(std::size_t axis) const {
+  return havePosition_[axis] && withinTravel(config_.axes[axis], position_[axis]);
+}
+
 // Unsigned timestamp differences keep the age checks valid across micros() rollover.
 Fault Controller::staleFeedback(std::uint32_t nowUs) const {
-  if (!haveImu_ || nowUs - lastImuUs_ > maxImuAgeUs) {
+  if (!imuFresh(nowUs)) {
     return Fault::ImuStale;
   }
   for (std::size_t axis = 0; axis < axisCount; ++axis) {
-    if (!havePosition_[axis] || nowUs - lastPositionUs_[axis] > maxServoAgeUs) {
+    if (!servoFresh(axis, nowUs)) {
       return axis == 0 ? Fault::OuterStale : Fault::InnerStale;
     }
-    if (!withinTravel(config_.axes[axis], position_[axis])) {
+    if (!servoInTravel(axis)) {
       return axis == 0 ? Fault::OuterOutsideTravel : Fault::InnerOutsideTravel;
     }
   }

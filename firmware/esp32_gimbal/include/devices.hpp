@@ -5,6 +5,7 @@
 
 #include "SCS.h"
 #include "gimbal.hpp"
+#include "diagnostics.hpp"
 
 // I2C driver for the cradle IMU. Samples are returned in the sensor frame.
 class Mpu6050 {
@@ -12,13 +13,16 @@ public:
   explicit Mpu6050(std::uint8_t address) : address_(address) {}
   // Verify the device and configure its sampling rate and ranges.
   bool begin();
-  // Return true when a fresh sample was read and converted to g and rad/s.
-  bool read(gimbal::ImuSample& sample);
+  ImuReadResult read(gimbal::ImuSample& sample, int* raw = nullptr);
+  ImuIdentity identity() const { return identity_; }
+  const ImuDiagnostics& diagnostics() const { return diagnostics_; }
 
 private:
   bool writeRegister(std::uint8_t reg, std::uint8_t value);
   bool readRegisters(std::uint8_t reg, std::uint8_t* data, std::size_t length);
   std::uint8_t address_;
+  ImuIdentity identity_ = ImuIdentity::Unknown;
+  ImuDiagnostics diagnostics_;
 };
 
 // STS position commands and feedback over the ESP32's servo UART.
@@ -27,7 +31,16 @@ public:
   explicit StsBus(HardwareSerial& serial) : SCS(0, 1), serial_(serial) {}
   // Read raw encoder position and signed velocity in ticks per second.
   bool readMotion(std::uint8_t id, int& positionTicks, int& speedTicksPerSec);
-  bool inPositionMode(std::uint8_t id);
+  BusResult ping(std::uint8_t id);
+  int readMode(std::uint8_t id);
+  bool inPositionMode(std::uint8_t id) { return readMode(id) == 0; }
+  int readTorque(std::uint8_t id);
+  int inspectByte(std::uint8_t id, std::uint8_t reg);
+  int inspectWord(std::uint8_t id, std::uint8_t reg);
+  const ServoDiagnostics& diagnostics(std::size_t axis) const { return stats_[axis]; }
+  BusResult lastResult() const { return lastResult_; }
+  int lastDeviceError() const { return lastDeviceError_; }
+  std::uint32_t lastDurationUs() const { return lastDurationUs_; }
   // Verify the requested torque state by reading the register back.
   bool setTorque(std::uint8_t id, bool enabled);
   // Write and verify one initial position before enabling torque. Speed is in raw STS units.
@@ -44,7 +57,15 @@ private:
   void rFlushSCS() override;
   void wFlushSCS() override;
 
+  ServoDiagnostics* statsFor(std::uint8_t id);
+  BusResult responseResult() const;
+  void record(std::uint8_t id, BusResult result, std::uint32_t started);
+  int inspect(std::uint8_t id, std::uint8_t reg, bool word);
   HardwareSerial& serial_;
+  std::array<ServoDiagnostics, gimbal::axisCount> stats_{};
+  BusResult lastResult_ = BusResult::UnknownError;
+  int lastDeviceError_ = -1;
+  std::uint32_t lastDurationUs_ = 0;
 };
 
 // The device interfaces translate between controller units and hardware registers.
