@@ -94,6 +94,17 @@ void calibrate() {
 }
 
 void arm() {
+  if (board::imuAllowNonStandardIdentity &&
+      !board::imuCompatibilityValidated) {
+
+    Serial.println(
+        "# Arm refused: IMU compatibility not validated"
+    );
+
+    return;
+  }
+
+  
   if (controller.state() == State::Armed) {
     return;
   }
@@ -297,9 +308,19 @@ void setup() {
   if (!disableTorque()) {
     controller.latchFault(Fault::TorqueOffUnconfirmed);
   }
-  if (Wire.begin(board::imuSda, board::imuScl, 400000)) {
-    Wire.setTimeOut(2);
-    imuReady = imu.begin();
+  if (Wire.begin(
+        board::imuSda,
+        board::imuScl,
+        board::imuClockHz)) {
+
+  Wire.setTimeOut(board::imuTimeoutMs);
+
+  Serial.printf(
+      "# IMU I2C frequency: %lu Hz\n",
+      static_cast<unsigned long>(board::imuClockHz)
+  );
+
+  imuReady = imu.begin();
   }
   if (!imuReady) {
     Serial.println("# MPU6050 unavailable");

@@ -65,3 +65,65 @@ g++ -std=c++11 -Wall -Wextra -Werror -pedantic -I include -I "$generated" \
   src/gimbal.cpp test/controller_test.cpp -o /tmp/sts_gimbal_controller_test
 /tmp/sts_gimbal_controller_test
 ```
+
+# PlatformIO.ini for upload codes
+```ini
+[platformio]
+default_envs = esp32dev
+
+[env]
+platform = espressif32@6.13.0
+board = esp32dev
+framework = arduino
+monitor_speed = 115200
+
+[env:esp32dev]
+extra_scripts = pre:build_protocol.py
+build_src_filter =
+    +<*>
+    -<i2c_scanner.cpp>
+    -<mpu_test.cpp>
+
+[env:i2c_scanner]
+build_src_filter =
+    -<*>
+    +<i2c_scanner.cpp>
+```
+
+Expect : 
+ IMU I2C frequency: 100000 Hz
+ IMU WHO_AM_I: 0x75
+ WARNING: Non-standard IMU identity
+ IMU compatibility mode enabled
+
+ IMU register 0x6B = 0x01 [PASS]
+ IMU register 0x1A = 0x04 [PASS]
+ IMU register 0x19 = 0x04 [PASS]
+ IMU register 0x1B = 0x08 [PASS]
+ IMU register 0x1C = 0x08 [PASS]
+ IMU register 0x38 = 0x01 [PASS]
+
+ IMU initialization successful
+
+# Testing Procedure
+
+### Stage 1: Compile Without Accessing Hardware
+
+```bash
+pio run -e esp32dev
+```
+
+### Stage 2: Upload With Your Consent and Motors Disabled
+
+```bash
+pio run -e esp32dev -t upload \
+    --upload-port /dev/ttyUSB0
+```
+
+### Stage 3: Monitor Serial Output
+
+```bash
+pio device monitor \
+    --port /dev/ttyUSB0 \
+    --baud 115200
+```

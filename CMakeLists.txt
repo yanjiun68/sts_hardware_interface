@@ -143,7 +143,7 @@ install(DIRECTORY launch/
 # Install config files
 install(DIRECTORY config/
   DESTINATION share/${PROJECT_NAME}/config
-  FILES_MATCHING PATTERN "*.yaml" PATTERN "*.xacro"
+  FILES_MATCHING PATTERN "*.yaml" PATTERN "*.xacro" PATTERN "*.rviz"
 )
 
 install(DIRECTORY urdf/

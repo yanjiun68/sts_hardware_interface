@@ -1,5 +1,5 @@
 #include "devices.hpp"
-
+#include "board_config.hpp"
 namespace {
 
 // MPU6050 register addresses for configuration and the contiguous sample block.
@@ -66,16 +66,89 @@ bool Mpu6050::readRegisters(std::uint8_t reg, std::uint8_t* data, std::size_t le
 
 bool Mpu6050::begin() {
   std::uint8_t identity = 0;
-  if (!readRegisters(whoAmI, &identity, 1) || identity != 0x68 ||
-      !writeRegister(powerManagement, 0x01)) {
+
+  // Stage 1: Verify I2C communication.
+  if (!readRegisters(whoAmI, &identity, 1)) {
+    Serial.println("# IMU identity read failed");
     return false;
   }
-  delay(40); // Let the gyro PLL settle. Initialization runs with stabilization disarmed.
-  return writeRegister(filterConfig, 0x04) && // 20 Hz accelerometer and gyro filtering.
-         writeRegister(sampleRateDivider, 4) && // 1 kHz / (1 + 4) = 200 Hz.
-         writeRegister(gyroConfig, 0x08) && // ±500 degrees/sec.
-         writeRegister(accelConfig, 0x08) && // ±4 g.
-         writeRegister(interruptEnable, 0x01); // Data ready, polled over I2C.
+
+  Serial.printf("# IMU WHO_AM_I: 0x%02X\n",
+                static_cast<unsigned>(identity));
+
+  // Stage 2: Select standard or compatibility mode.
+  if (identity == board::imuStandardIdentity) {
+    Serial.println("# Standard MPU6050 detected");
+  }
+  else if (
+      board::imuAllowNonStandardIdentity &&
+      identity == board::imuAlternativeIdentity
+  ) {
+    Serial.println("# WARNING: Non-standard IMU identity");
+    Serial.println("# IMU compatibility mode enabled");
+  }
+  else {
+    Serial.println("# Unsupported IMU identity");
+    return false;
+  }
+
+  // Stage 3: Wake sensor and select gyro PLL.
+  if (!writeRegister(powerManagement, 0x01)) {
+    Serial.println("# IMU wake-up failed");
+    return false;
+  }
+
+  delay(40);
+
+  // Stage 4: Configure and verify each register.
+  const auto configureRegister =
+      [this](std::uint8_t reg, std::uint8_t expected) -> bool {
+
+    if (!writeRegister(reg, expected)) {
+      Serial.printf("# IMU write failed: 0x%02X\n", reg);
+      return false;
+    }
+
+    std::uint8_t actual = 0;
+
+    if (!readRegisters(reg, &actual, 1)) {
+      Serial.printf("# IMU readback failed: 0x%02X\n", reg);
+      return false;
+    }
+
+    if (actual != expected) {
+      Serial.printf(
+          "# IMU register 0x%02X mismatch: "
+          "expected 0x%02X, received 0x%02X\n",
+          reg, expected, actual
+      );
+
+      return false;
+    }
+
+    Serial.printf(
+        "# IMU register 0x%02X = 0x%02X [PASS]\n",
+        reg, actual
+    );
+
+    return true;
+  };
+
+  // Stage 5: Preserve original gimbal configuration.
+  if (!configureRegister(powerManagement, 0x01) ||
+      !configureRegister(filterConfig, 0x04) ||
+      !configureRegister(sampleRateDivider, 0x04) ||
+      !configureRegister(gyroConfig, 0x08) ||
+      !configureRegister(accelConfig, 0x08) ||
+      !configureRegister(interruptEnable, 0x01)) {
+
+    Serial.println("# IMU register compatibility failed");
+    return false;
+  }
+
+  Serial.println("# IMU initialization successful");
+
+  return true;
 }
 
 bool Mpu6050::read(gimbal::ImuSample& sample) {

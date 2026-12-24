@@ -9,6 +9,21 @@ namespace board {
 constexpr int imuSda = 21;
 constexpr int imuScl = 22;
 constexpr std::uint8_t imuAddress = 0x68;
+
+// I2C communication configuration
+constexpr std::uint32_t imuClockHz = 100000;
+constexpr std::uint16_t imuTimeoutMs = 2;
+
+// Sensor identity configuration
+constexpr std::uint8_t imuStandardIdentity = 0x68;
+constexpr std::uint8_t imuAlternativeIdentity = 0x75;
+
+// Explicit compatibility mode
+constexpr bool imuAllowNonStandardIdentity = true;
+
+// Keep disabled until physical sensor tests pass
+constexpr bool imuCompatibilityValidated = false;
+
 constexpr int servoRx = 16;
 constexpr int servoTx = 17;
 constexpr int armButton = 27; // Active-low momentary switch to GND. Set to -1 for USB only.
@@ -23,10 +38,11 @@ constexpr float travelLimitRad = 60.0f * gimbal::twoPi / 360.0f;
 // The outer roll axis comes first so its feedback and commands use index 0 throughout the firmware.
 constexpr gimbal::Config control{
     {{
+                                                        // Kp ;  Ki ;  Kd
         {2, 2048, -1, -travelLimitRad, travelLimitRad, {0.40f, 0.50f, 0.010f}}, // roll_joint, outer servo
         {1, 2048, -1, -travelLimitRad, travelLimitRad, {0.40f, 0.50f, 0.010f}}, // pitch_joint, IMU cradle servo
     }},
-    false, // Set true after measuring and entering the assembled gimbal's travel and zero.
+    true, // Set true after measuring and entering the assembled gimbal's travel and zero.
     0.35f, // Proportional camera angle correction, rad/rad
     0.06f, // Camera rate damping, seconds
     0.25f, // Initial servo speed and target slew cap, rad/s
