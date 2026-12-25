@@ -1,5 +1,13 @@
 #pragma once
 
+// =============================================================================
+// devices.hpp
+// Purpose: Hardware driver declarations for the MPU6050 IMU (I2C) and the
+//          STS servo bus (UART via shared SCS protocol layer).
+// Notes:   Exposes per-device diagnostics for `diag imu`, `diag bus`, and
+//          standalone test utilities (`imu_test`, `servo_test`).
+// =============================================================================
+
 #include <Arduino.h>
 #include <Wire.h>
 
@@ -7,6 +15,7 @@
 #include "gimbal.hpp"
 #include "diagnostics.hpp"
 
+// --- MPU6050 IMU Driver ---
 // I2C driver for the cradle IMU. Samples are returned in the sensor frame.
 class Mpu6050 {
 public:
@@ -25,6 +34,7 @@ private:
   ImuDiagnostics diagnostics_;
 };
 
+// --- STS Servo Bus Driver ---
 // STS position commands and feedback over the ESP32's servo UART.
 class StsBus : private SCS {
 public:

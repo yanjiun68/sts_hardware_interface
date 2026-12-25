@@ -1,3 +1,11 @@
+// =============================================================================
+// mpu_test.cpp
+// Purpose: Standalone IMU diagnostic utility (PlatformIO env: imu_test).
+//          Reports identity, register errors, sample rate/jitter, noise SD,
+//          and integrated gyro angle every 1 s.
+// Command: Send "zero" over serial (115200 baud) to reset integrated gyro.
+// =============================================================================
+
 #include "board_config.hpp"
 #include "devices.hpp"
 
@@ -5,6 +13,7 @@
 #include <cstring>
 
 namespace {
+// --- Sampling & Statistics State ---
 Mpu6050 imu(board::imuAddress);
 std::uint32_t windowStarted = 0;
 std::uint32_t previousSample = 0;
@@ -17,6 +26,7 @@ float means[6]{}, squared[6]{};
 gimbal::ImuSample latest{};
 int raw[6]{};
 
+// --- Periodic Diagnostic Report ---
 void report(std::uint32_t now) {
   const auto& d = imu.diagnostics();
   Serial.printf("# identity=%s raw_id=%d ready=%d init_failures=%lu register_failures=%lu failed_register=%d expected=%d actual=%d\n",
@@ -54,12 +64,13 @@ void report(std::uint32_t now) {
 }
 }  // namespace
 
+// --- Arduino Entry Points ---
 void setup() {
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
   if (Wire.begin(board::imuSda, board::imuScl, board::imuClockHz)) {
     Wire.setTimeOut(board::imuTimeoutMs);
-    imu.begin();
+    imu.begin(); // DBG: If ready=0 in report(), check identity/failed_register/expected/actual.
   }
   windowStarted = micros();
 }
@@ -69,7 +80,7 @@ void loop() {
     const std::uint32_t now = micros();
     if (havePrevious) {
       const auto elapsed = now - previousSample;
-      if (elapsed <= gimbal::maxImuAgeUs) {
+      if (elapsed <= gimbal::maxImuAgeUs) { // DBG: Skips integration across stale gaps.
         const float dt = elapsed * 1.0e-6f;
         integratedGyro[0] += latest.gyroRadPerSec.x * dt;
         integratedGyro[1] += latest.gyroRadPerSec.y * dt;
@@ -101,6 +112,7 @@ void loop() {
   if (now - windowStarted >= 1000000) {
     report(now);
   }
+  // --- Serial Console ("zero") ---
   static char line[12];
   static std::size_t length = 0;
   static bool overflow = false;

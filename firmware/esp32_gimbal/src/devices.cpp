@@ -1,9 +1,17 @@
+// =============================================================================
+// devices.cpp
+// Purpose: Implementation of the MPU6050 I2C driver and STS UART servo bus
+//          adapter, including per-transaction diagnostics and readback checks.
+// Notes:   See `diag imu` and `diag bus` in main.cpp for runtime inspection.
+// =============================================================================
+
 #include "devices.hpp"
 #include "board_config.hpp"
 
 #include <cstring>
 namespace {
 
+// --- Register Maps ---
 // MPU6050 register addresses for configuration and the contiguous sample block.
 constexpr std::uint8_t sampleRateDivider = 0x19;
 constexpr std::uint8_t filterConfig = 0x1a;
@@ -22,6 +30,7 @@ constexpr std::uint8_t presentPosition = 56;
 constexpr std::size_t positionCommandSize = 7;
 
 
+// --- Low-Level Encoding & I2C Helpers ---
 // MPU6050 sensor readings are signed, big-endian 16-bit values.
 int signedBigEndian(const std::uint8_t* data) {
   const int value = (static_cast<int>(data[0]) << 8) | data[1];
@@ -65,6 +74,7 @@ bool Mpu6050::readRegisters(std::uint8_t reg, std::uint8_t* data, std::size_t le
   return true;
 }
 
+// --- MPU6050 Initialization & Sampling ---
 const char* imuIdentityName(ImuIdentity identity) {
   switch (identity) {
     case ImuIdentity::Unknown: return "UNKNOWN";
@@ -86,7 +96,7 @@ bool Mpu6050::begin() {
   ++diagnostics_.initFailures; // Account for all early exits.
   std::uint8_t value = 0;
   if (!readRegisters(whoAmI, &value, 1)) {
-    diagnostics_.failedRegister = whoAmI;
+    diagnostics_.failedRegister = whoAmI; // DBG: I2C read failed; check SDA/SCL wiring and pull-ups.
     return false;
   }
   diagnostics_.identityByte = value;
@@ -94,7 +104,7 @@ bool Mpu6050::begin() {
               value == board::imuAlternativeIdentity ? ImuIdentity::Alternative : ImuIdentity::Unsupported;
   if (identity_ == ImuIdentity::Unsupported ||
       (identity_ == ImuIdentity::Alternative && !board::imuAllowNonStandardIdentity)) {
-    return false;
+    return false; // DBG: Unsupported or disallowed WHO_AM_I; inspect raw_id in `diag imu`.
   }
   if (!writeRegister(powerManagement, 0x01)) {
     diagnostics_.failedRegister = powerManagement;
@@ -108,7 +118,7 @@ bool Mpu6050::begin() {
   for (const auto& setting : settings) {
     const bool readback = writeRegister(setting[0], setting[1]) && readRegisters(setting[0], &value, 1);
     if (!readback || value != setting[1]) {
-      ++diagnostics_.registerFailures;
+      ++diagnostics_.registerFailures; // DBG: Config write/readback mismatch; see failed_register in `diag imu`.
       diagnostics_.failedRegister = setting[0];
       diagnostics_.expectedRegisterValue = setting[1];
       diagnostics_.actualRegisterValue = readback ? value : -1;
@@ -159,6 +169,7 @@ ImuReadResult Mpu6050::read(gimbal::ImuSample& sample, int* raw) {
   return result;
 }
 
+// --- STS Bus Diagnostics & Transactions ---
 const char* busResultName(BusResult result) {
   switch (result) {
     case BusResult::Ok: return "ok";
@@ -218,7 +229,7 @@ void StsBus::record(std::uint8_t id, BusResult result, std::uint32_t started) {
       stats->consecutiveFailures = 0;
     } else {
       ++stats->consecutiveFailures;
-      stats->torque.valid = false;
+      stats->torque.valid = false; // DBG: Any bus error invalidates cached torque state until re-read.
     }
   }
 }
@@ -302,7 +313,7 @@ bool StsBus::setTorque(std::uint8_t id, bool enabled) {
   check.durationUs = micros() - started;
   check.result = verifyRegister(check.read, check.actual, check.requested);
   if (enabled && check.result == BusResult::Ok && check.write == BusResult::DeviceError) {
-    check.result = BusResult::DeviceError;
+    check.result = BusResult::DeviceError; // DBG: Torque-on write reported servo error status; reject arming.
   }
   record(id, check.result, started);
   if (auto* stats = statsFor(id)) {
@@ -341,6 +352,7 @@ void StsBus::sendTargets(const gimbal::Config& config, const gimbal::JointAngles
   syncWrite(ids, gimbal::axisCount, goalAcceleration, data, positionCommandSize);
 }
 
+// --- SCS UART Transport Hooks ---
 int StsBus::writeSCS(unsigned char* data, int length) { return serial_.write(data, length); }
 int StsBus::writeSCS(unsigned char byte) { return serial_.write(byte); }
 

@@ -1,11 +1,19 @@
 #pragma once
 
+// =============================================================================
+// gimbal.hpp
+// Purpose: Hardware-independent two-axis gimbal leveling controller, unit
+//          conversions, configuration types, and calibration diagnostics.
+// Notes:   No Arduino/Wire/UART dependencies; tested natively on the host.
+// =============================================================================
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace gimbal {
 
+// --- Physical & Timing Constants ---
 constexpr std::size_t axisCount = 2;
 constexpr int maxEncoder = 4095;
 constexpr std::uint32_t maxImuAgeUs = 50000;
@@ -13,6 +21,7 @@ constexpr std::uint32_t maxServoAgeUs = 100000;
 constexpr unsigned calibrationSamples = 200;
 constexpr float twoPi = 6.28318530718f;
 
+// --- Data Types & Configuration ---
 // Per-axis values are ordered outer roll, then inner pitch.
 using JointAngles = std::array<float, axisCount>;
 
@@ -51,6 +60,7 @@ struct Config {
   float maxSpeedRadPerSec;
 };
 
+// --- Validation & Unit Conversions ---
 // Configuration checks and conversions shared by the controller and hardware adapters.
 bool validConfig(const Config& config);
 bool validMount(const std::array<int, 3>& mount);
@@ -60,6 +70,7 @@ float encoderToPosition(const AxisConfig& axis, int ticks);
 int speedToEncoder(float radiansPerSec);
 float encoderToVelocity(const AxisConfig& axis, int signedTicksPerSec);
 
+// --- Controller State & Fault Types ---
 // State gates target updates. Fault records the reason stabilization stopped.
 enum class State { Disarmed, Armed, Fault };
 enum class Fault {
@@ -70,6 +81,7 @@ enum class Fault {
 const char* stateName(State state);
 const char* faultName(Fault fault);
 
+// Counters and last rejection reason surfaced by `diag calibration`.
 struct CalibrationDiagnostics {
   unsigned consecutive = 0;
   unsigned accepted = 0, gravityRejects = 0, gyroRejects = 0;
@@ -78,6 +90,7 @@ struct CalibrationDiagnostics {
   const char* lastRejection = "none";
 };
 
+// --- Leveling Controller ---
 // Hardware-independent leveling controller. The caller supplies timestamps and owns the buses.
 class Controller {
 public:

@@ -1,3 +1,11 @@
+// =============================================================================
+// i2c_scanner.cpp
+// Purpose: Standalone I2C bus discovery utility (PlatformIO env: i2c_scanner).
+//          Scans 0x08..0x77 and probes MPU6050 WHO_AM_I on 0x68 / 0x69 using
+//          both repeated-start and stop-then-read transactions.
+// Notes:   Read-only diagnostic; does not configure the IMU or servo bus.
+// =============================================================================
+
 #include <Arduino.h>
 #include <Wire.h>
 
@@ -5,6 +13,7 @@
 #include <cstdint>
 
 namespace {
+// --- Bus Configuration ---
 // Match the generic gimbal wiring and scan at standard I2C speed.
 constexpr int sdaPin = 21;
 constexpr int sclPin = 22;
@@ -12,6 +21,7 @@ constexpr std::uint32_t busClockHz = 100000;
 constexpr std::uint8_t whoAmIRegister = 0x75;
 constexpr int expectedIdentity = 0x68;
 
+// --- Register Probe Helpers ---
 int readRegister(std::uint8_t address, std::uint8_t reg, bool stopAfterRegister) {
   Wire.beginTransmission(address);
   Wire.write(reg); // Select the register. Its value arrives in the read phase.
@@ -42,11 +52,12 @@ void printIdentity(const char* method, int identity) {
 }
 }  // namespace
 
+// --- Arduino Entry Points ---
 void setup() {
   Serial.begin(115200);
   if (!Wire.begin(sdaPin, sclPin, busClockHz)) {
     while (true) {
-      Serial.println("I2C initialization failed");
+      Serial.println("I2C initialization failed"); // DBG: Check SDA/SCL pin assignment or bus shorts.
       delay(2000);
     }
   }
@@ -67,11 +78,13 @@ void loop() {
     if (address == 0x68 || address == 0x69) {
       Serial.printf("  WHO_AM_I register 0x%02X returned\n",
                     static_cast<unsigned>(whoAmIRegister));
+      // DBG: Compare both read styles to spot clone/bus repeated-start quirks.
       const int repeatedStart = readRegister(address, whoAmIRegister, false);
       const int stopThenRead = readRegister(address, whoAmIRegister, true);
       printIdentity("Repeated start", repeatedStart);
       printIdentity("Stop then read", stopThenRead);
       if (repeatedStart != expectedIdentity && stopThenRead != expectedIdentity) {
+        // DBG: Dump key config registers when identity does not match 0x68.
         printRegister(address, "PWR_MGMT_1", 0x6B);
         printRegister(address, "GYRO_CONFIG", 0x1B);
         printRegister(address, "ACCEL_CONFIG", 0x1C);

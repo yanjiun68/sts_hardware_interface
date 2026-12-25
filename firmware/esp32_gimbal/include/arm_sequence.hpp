@@ -1,15 +1,27 @@
 #pragma once
 
+// =============================================================================
+// arm_sequence.hpp
+// Purpose: Non-blocking arming state machine and fault history tracking for
+//          the two-axis STS gimbal controller.
+// Notes:   Both RollbackOuter and RollbackInner always execute on abort so
+//          torque disable is attempted on both servos even if the first fails.
+// =============================================================================
+
 #include "gimbal.hpp"
 
 namespace gimbal {
 
+// --- Arming State Machine Stages ---
+// Sequential bring-up phases stepped once per scheduler cycle; rollback stages
+// always run in order (outer then inner) whenever arming fails or is aborted.
 enum class ArmStage : std::uint8_t {
   Idle, DisableOuter, DisableInner, ReadOuter, ReadInner, Prepare,
   ModeOuter, ModeInner, TargetOuter, TargetInner, VerifyOuter, VerifyInner,
   EnableOuter, EnableInner, Final, RollbackOuter, RollbackInner
 };
 
+// Stable human-readable names used in console logs and `diag fault` / `diag timing`.
 inline const char* armStageName(ArmStage stage) {
   switch (stage) {
     case ArmStage::Idle: return "idle";
@@ -47,13 +59,13 @@ public:
       return false;
     }
     failed_ = ArmStage::Idle;
-    stage_ = ArmStage::DisableOuter;
+    stage_ = ArmStage::DisableOuter; // DBG: Entry point of arming sequence; inspect `diag arm` if refused.
     return true;
   }
 
   void stop() {
     if (!rollingBack()) {
-      stage_ = ArmStage::RollbackOuter;
+      stage_ = ArmStage::RollbackOuter; // DBG: Transitions any active/idle state into safe torque-off rollback.
     }
   }
 
@@ -64,7 +76,7 @@ public:
     if (rollingBack()) {
       stage_ = stage_ == ArmStage::RollbackOuter ? ArmStage::RollbackInner : ArmStage::Idle;
     } else if (!success) {
-      failed_ = stage_;
+      failed_ = stage_; // DBG: First failing stage is preserved for `diag fault`.
       stop();
     } else if (stage_ == ArmStage::Final) {
       stage_ = ArmStage::Idle;
@@ -78,10 +90,14 @@ private:
   ArmStage failed_ = ArmStage::Idle;
 };
 
+// --- Fault History & Bitmasks ---
+// Maps Fault enum values to unique bit positions (Fault::None uses 0).
 constexpr std::uint32_t faultBit(Fault fault) {
   return fault == Fault::None ? 0U : 1U << static_cast<unsigned>(fault);
 }
 
+// Tracks the primary (first) fault, active/secondary bitmasks, timestamps, and
+// the arming stage where the fault occurred for post-mortem via `diag fault`.
 struct FaultHistory {
   Fault primary = Fault::None;
   std::uint32_t active = 0;
@@ -94,6 +110,7 @@ struct FaultHistory {
     if (fault == Fault::None) {
       return;
     }
+    // DBG: First fault while active==0 becomes the primary root-cause record.
     if (active == 0) {
       *this = {};
       primary = fault;
@@ -101,7 +118,7 @@ struct FaultHistory {
     }
     active |= faultBit(fault);
     if (fault != primary) {
-      secondary |= faultBit(fault);
+      secondary |= faultBit(fault); // DBG: Subsequent cascading faults are flagged separately.
     }
     lastUs = now;
     if (failedStage == ArmStage::Idle) {

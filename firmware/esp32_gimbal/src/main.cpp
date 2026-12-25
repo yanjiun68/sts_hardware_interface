@@ -1,3 +1,11 @@
+// =============================================================================
+// main.cpp
+// Purpose: Main ESP32 gimbal firmware (PlatformIO env: esp32dev). Coordinates
+//          MPU6050 polling, STS servo bus polling, non-blocking arming/recovery
+//          sequences, USB serial CLI/diagnostics, CSV telemetry, and arm button.
+// Notes:   Use `help` and `diag <page>` over 115200 baud serial for debugging.
+// =============================================================================
+
 #include "arm_sequence.hpp"
 #include "board_config.hpp"
 #include "devices.hpp"
@@ -15,6 +23,7 @@ namespace {
 using gimbal::Fault;
 using gimbal::State;
 
+// --- Scheduler Periods & Hardware Instances ---
 // Poll data-ready faster than the 200 Hz sensor clock so phase drift does not skip samples.
 constexpr std::uint32_t imuPeriodUs = 2500;
 constexpr std::uint32_t servoPollPeriodUs = 10000; // One axis per slot, 50 Hz per axis.
@@ -27,6 +36,7 @@ StsBus servos(servoSerial);
 Mpu6050 imu(board::imuAddress);
 gimbal::Controller controller(board::control);
 
+// --- Runtime State & Diagnostic Metrics ---
 bool configured = false;
 bool imuReady = false;
 bool streaming = false;
@@ -60,6 +70,7 @@ unsigned scanId = 254; // Above last valid unicast ID means idle.
 std::uint32_t diagnosticTxDrops = 0;
 std::uint32_t telemetryDrops = 0;
 
+// --- Non-Blocking Console Ring Buffer ---
 // Buffer console output and drain only as many bytes as the UART can accept.
 char output[2048];
 std::size_t outputHead = 0, outputSize = 0;
@@ -72,7 +83,7 @@ void say(const char* format, ...) {
   va_end(args);
   if (length < 0 || length >= static_cast<int>(sizeof(line)) ||
       static_cast<std::size_t>(length) > sizeof(output) - outputSize) {
-    ++diagnosticTxDrops;
+    ++diagnosticTxDrops; // DBG: Ring buffer full or line >419 bytes; reported in `diag timing`.
     return;
   }
   for (int i = 0; i < length; ++i) {
@@ -90,6 +101,7 @@ void drainOutput() {
   }
 }
 
+// --- Fault, Torque-Off & Safe Stop Helpers ---
 void recordFault(Fault fault, ArmStage stage = ArmStage::Idle) {
   if (fault != Fault::None) {
     faults.record(fault, micros(), stage);
@@ -123,7 +135,7 @@ void stop(Fault fault) {
   controller.disarm();
   recordFault(fault, interrupted);
   if (rollingBackForRecovery) {
-    recoveryOk = false;
+    recoveryOk = false; // DBG: Any stop() during recovery fails the recovery attempt.
   }
   rollingBackForRecovery = false;
   sequence.stop();
@@ -140,6 +152,7 @@ bool sampleServo(std::size_t axis) {
   return true;
 }
 
+// --- Calibration, Arming & Recovery Operations ---
 void calibrate() {
   if (sequence.busy() || rollingBackForRecovery || scanId <= 253 || controller.state() == State::Armed) {
     say("# wait for the controller to be idle before calibrating\n");
@@ -206,12 +219,13 @@ bool recheckStaged(std::size_t axis) {
          servos.diagnostics(axis).encoder.value == stagedTicks[axis];
 }
 
+// --- Arming Sequence & Recovery State Machine ---
 Fault runArmOperation(ArmStage stage) {
   const auto outer = board::control.axes[0].id;
   const auto inner = board::control.axes[1].id;
   const auto now = micros();
   if (now - armStartedUs > maxArmUs || !imuArmCompatible() || !controller.calibrated()) {
-    return Fault::ArmingFailed;
+    return Fault::ArmingFailed; // DBG: Exceeded maxArmUs (300 ms) or lost IMU/calibration prerequisite.
   }
   if (!controller.imuFresh(now)) {
     return Fault::ImuStale;
@@ -349,6 +363,7 @@ void stepSequence() {
   rollingBackForRecovery = false;
 }
 
+// --- CSV Telemetry Output ---
 void printStatus(bool requested = false) {
   const auto tilt = controller.cameraTilt();
   const auto position = controller.position();
@@ -374,10 +389,11 @@ void printStatus(bool requested = false) {
       Serial.availableForWrite() >= length) {
     Serial.write(reinterpret_cast<const std::uint8_t*>(line), length);
   } else {
-    ++telemetryDrops;
+    ++telemetryDrops; // DBG: USB TX busy; inspect dropped_csv in `diag timing`.
   }
 }
 
+// --- Diagnostic Page Formatters (`diag <page>`) ---
 enum class Page { Bus, ServoOuter, ServoInner, Imu, Encoder, Calibration, Timing, Arm, Fault, Count };
 unsigned pages = 0;
 
@@ -571,6 +587,7 @@ void pollDiagnostics(std::uint32_t now) {
   }
 }
 
+// --- Serial Command Parser ---
 void handleCommand(const char* command) {
   if (std::strcmp(command, "help") == 0) {
     say("# help | version | status | calibrate | arm | disarm | recover | scan | stream on | stream off\n"
@@ -638,6 +655,7 @@ void handleCommand(const char* command) {
   }
 }
 
+// --- Periodic Input, Sensor & Bus Polling ---
 // Bound USB input work per loop and discard overlong commands at the next newline.
 void pollConsole() {
   static char line[32];
@@ -776,12 +794,13 @@ void pollServoBus(std::uint32_t now) {
 }
 }  // namespace
 
+// --- Arduino Entry Points ---
 void setup() {
   Serial.setTxBufferSize(512);
   Serial.begin(115200);
   configured = gimbal::validConfig(board::control) && gimbal::validMount(board::imuToCamera);
   if (!configured) {
-    say("# invalid IDs, axis limits, or IMU mounting transform; use diag arm\n");
+    say("# invalid IDs, axis limits, or IMU mounting transform; use diag arm\n"); // DBG: Check board_config.hpp.
     return;
   }
   if (board::armButton >= 0) {
@@ -809,6 +828,7 @@ void setup() {
 
 void loop() {
   const auto started = micros();
+  // DBG: Pre-step guardrails — abort arming on stale IMU, or disarm on stale/out-of-travel feedback.
   if (configured && sequence.busy() && !sequence.rollingBack() && !controller.imuFresh(started)) {
     stop(Fault::ImuStale);
     armTotal.record(micros() - armStartedUs);
@@ -842,7 +862,7 @@ void loop() {
         servos.sendTargets(board::control, controller.target(),
                            controller.speedLimit(), board::servoAcceleration);
       } else {
-        stop(controller.fault());
+        stop(controller.fault()); // DBG: Control update rejected; inspect `diag fault`.
       }
     }
   }

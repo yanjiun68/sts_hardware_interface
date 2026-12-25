@@ -48,6 +48,18 @@ ros2 action send_goal /arm_controller/follow_joint_trajectory \
   '{trajectory: {joint_names: [roll_joint, pitch_joint], points: [{positions: [0.10, 0.15], time_from_start: {sec: 3}}]}}'
 ```
 
+#### Live manual control
+
+Launch the hardware stack and GUI together. The UI has independent roll and pitch sliders, bounded by the nominal URDF limits, and shows the latest `/joint_states` feedback.
+
+```bash
+ros2 launch sts_hardware_interface gimbal_with_knob.launch.py use_mock:=true
+```
+
+The UI starts paused. Click **Start live control** to publish both slider targets to `/arm_controller/joint_trajectory` at 20 Hz. Click **Stop and hold** to publish the latest measured positions once and stop updates. Use `use_mock:=true` to try the UI without moving physical servos. Override the topics or rate with launch arguments such as `controller_topic:=/arm_controller/joint_trajectory joint_states_topic:=/joint_states publish_rate:=30.0`.
+
+For physical hardware, set `use_mock:=false serial_port:=/dev/ttyACM0`. You can override `controller_topic`, `joint_states_topic`, and `publish_rate` as launch arguments.
+
 Before setting `use_mock:=false`, verify the physical axes, neutral encoder counts in the [hardware overlay](urdf/gimbal.urdf.xacro), and travel limits in the shared nominal URDF. The driver can write the URDF limits to the motors on startup. `motor_id_1` selects the roll servo and defaults to `2`. `motor_id_2` selects the pitch servo and defaults to `1`.
 
 Run MoveIt against the active ROS gimbal controller with `ros2 launch gimbal_v4_moveit_config motion_planning.launch.py connect_to_controller:=true`. For camera leveling with the ESP32 and its velocity feedback loop, see the [standalone firmware guide](firmware/esp32_gimbal/README.md).

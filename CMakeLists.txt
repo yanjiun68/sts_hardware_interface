@@ -87,6 +87,12 @@ target_link_libraries(motor_diagnostics_node
 )
 install(TARGETS motor_diagnostics_node DESTINATION lib/${PROJECT_NAME})
 
+# Live two-axis gimbal slider UI.
+install(PROGRAMS scripts/gimbal_knob.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME gimbal_knob
+)
+
 target_include_directories(${PROJECT_NAME}_plugin PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${SCSERVO_INCLUDE_DIR}>

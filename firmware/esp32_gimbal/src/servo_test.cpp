@@ -1,3 +1,11 @@
+// =============================================================================
+// servo_test.cpp
+// Purpose: Standalone read-only STS servo bus diagnostic (PlatformIO env:
+//          servo_test). Supports ID scanning and repeated readMotion stress
+//          tests with per-error result breakdowns and latency stats.
+// Commands: scan | test [1..10000]  (default 1000 reads per configured axis)
+// =============================================================================
+
 #include "board_config.hpp"
 #include "devices.hpp"
 #include "SMS_STS.h"
@@ -6,9 +14,11 @@
 #include <cstring>
 
 namespace {
+// --- Bus Instance ---
 HardwareSerial uart(1);
 StsBus bus(uart);
 
+// --- Per-Servo Read-Only Stress Report ---
 void report(std::uint8_t id, unsigned count) {
   const auto ping = bus.ping(id);
   Serial.printf("# ID %u ping=%s status=%d latency_us=%lu\n", id, busResultName(ping),
@@ -39,11 +49,13 @@ void report(std::uint8_t id, unsigned count) {
                 count - passed, static_cast<unsigned long>(maxUs));
   for (unsigned i = 1; i < results.size(); ++i) {
     if (results[i]) {
+      // DBG: Prints counts of each non-Ok BusResult (timeout, checksum, etc.).
       Serial.printf("# %s=%u\n", busResultName(static_cast<BusResult>(i)), results[i]);
     }
   }
 }
 
+// --- Serial Command Handler ---
 void command(const char* line) {
   if (std::strcmp(line, "scan") == 0) {
     unsigned found = 0;
@@ -78,6 +90,7 @@ void command(const char* line) {
 }
 }  // namespace
 
+// --- Arduino Entry Points ---
 void setup() {
   Serial.begin(115200);
   uart.begin(board::servoBaud, SERIAL_8N1, board::servoRx, board::servoTx);
@@ -94,7 +107,7 @@ void loop() {
     const int byte = Serial.read();
     if (byte == '\r' || byte == '\n') {
       if (overflow) {
-        Serial.println("# command too long");
+        Serial.println("# command too long"); // DBG: Input exceeded 31 chars before newline.
       } else if (length) {
         line[length] = '\0';
         command(line);

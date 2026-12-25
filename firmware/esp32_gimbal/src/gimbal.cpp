@@ -1,3 +1,10 @@
+// =============================================================================
+// gimbal.cpp
+// Purpose: Core leveling controller math, calibration state machine, feedback
+//          freshness/travel checks, and per-axis velocity PID calculation.
+// Notes:   Hardware-independent; unit-tested via test/controller_test.cpp.
+// =============================================================================
+
 #include "gimbal.hpp"
 
 #include <algorithm>
@@ -6,6 +13,7 @@
 namespace gimbal {
 namespace {
 
+// --- Vector Math & Travel Helpers ---
 // The 12-bit encoder covers one revolution. Allow two counts of tolerance on feedback checks.
 constexpr float encoderStepRad = twoPi / 4096.0f;
 constexpr float encoderTravelTolerance = 2.0f * encoderStepRad;
@@ -27,6 +35,7 @@ bool withinTravel(const AxisConfig& axis, float angle) {
 
 }  // namespace
 
+// --- Configuration Validation & Unit Conversions ---
 // Check gains, unique bus IDs, and whether the requested travel fits the raw encoder range.
 bool validConfig(const Config& config) {
   if (!(config.positionGain > 0.0f && std::isfinite(config.positionGain) &&
@@ -95,6 +104,7 @@ int speedToEncoder(float radiansPerSec) {
   return std::max(1, static_cast<int>(std::floor(radiansPerSec / encoderStepRad)));
 }
 
+// --- State & Fault Naming ---
 // Use stable text labels in the console and telemetry.
 const char* stateName(State state) {
   switch (state) {
@@ -120,6 +130,7 @@ const char* faultName(Fault fault) {
   return "unknown";
 }
 
+// --- Controller Calibration & IMU Filtering ---
 Controller::Controller(const Config& config) : config_(config) {}
 
 // Discard the previous reference and wait for a new stationary sample window.
@@ -155,7 +166,7 @@ void Controller::sampleImu(const ImuSample& sample, std::uint32_t nowUs) {
     if (!gravityPlausible || gyroRejected) {
       calibration_.gravityRejects += !gravityPlausible;
       calibration_.gyroRejects += gyroRejected;
-      calibration_.lastRejection = !gravityPlausible ? "gravity" : "motion";
+      calibration_.lastRejection = !gravityPlausible ? "gravity" : "motion"; // DBG: Check `diag calibration` if stuck.
       calibration_.consecutive = 0;
       return;
     }
@@ -211,6 +222,7 @@ void Controller::sampleImu(const ImuSample& sample, std::uint32_t nowUs) {
   }
 }
 
+// --- Servo Feedback & Arming Lifecycle ---
 // A usable encoder sample updates position, velocity, and their shared timestamp.
 void Controller::sampleServo(std::size_t axis, int ticks, int signedTicksPerSec, std::uint32_t nowUs) {
   if (ticks >= 0 && ticks <= maxEncoder) {
@@ -260,7 +272,7 @@ void Controller::disarm() {
 // Loss of IMU feedback requires a new reference before the controller can arm again.
 void Controller::latchFault(Fault fault) {
   if (state_ != State::Fault) {
-    fault_ = fault;
+    fault_ = fault; // DBG: Preserves the first fault reason until recover/clearFault.
   }
   state_ = State::Fault;
   calibrating_ = false;
@@ -283,6 +295,7 @@ void Controller::clearFault() {
   }
 }
 
+// --- Feedback Freshness & Travel Checks ---
 void Controller::expireFeedback(std::uint32_t nowUs) {
   // Once a sample expires, a complete micros() rollover must not make it fresh again.
   if (!imuFresh(nowUs)) {
@@ -323,13 +336,14 @@ Fault Controller::staleFeedback(std::uint32_t nowUs) const {
   return Fault::None;
 }
 
+// --- Target Generation & Velocity PID ---
 bool Controller::updateTargets(std::uint32_t nowUs) {
   if (state_ != State::Armed) {
     return false;
   }
   const auto problem = staleFeedback(nowUs);
   if (problem != Fault::None) {
-    latchFault(problem);
+    latchFault(problem); // DBG: Fault tripped inside control tick; targets are NOT updated.
     return false;
   }
 
