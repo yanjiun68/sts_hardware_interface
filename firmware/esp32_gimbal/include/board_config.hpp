@@ -55,9 +55,9 @@ constexpr gimbal::Config control{
         {1, 2048, -1, -travelLimitRad, travelLimitRad, {51.4692f, 788.8046f, 0.7468f}}, // pitch_joint, IMU cradle servo
     }},
     true, // Set true after measuring and entering the assembled gimbal's travel and zero.
-    0.35f, // Proportional camera angle correction, rad/rad
-    0.06f, // Camera rate damping, seconds
-    1.58f, // Initial servo speed and target slew cap, rad/s
+    0.65f, // Proportional camera angle correction, rad/rad
+    0.15f, // Camera rate damping, seconds  ( rateGainsec )
+    1.00f, // Initial servo speed and target slew cap, rad/s
 };
 
 // --- Compile-Time Model Limit Checks ---
